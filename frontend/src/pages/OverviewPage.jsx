@@ -344,15 +344,6 @@ export function OverviewPage({
   const isTempCold = telemetry.temp < thresholds.temp_min
   const isTempHot = telemetry.temp > thresholds.temp_max
   const isTempOutOfRange = isTempCold || isTempHot
-  let tempStatusClass = 'success'
-  let tempStatusLabel = 'Optimal'
-  if (isTempCold) {
-    tempStatusClass = 'warning'
-    tempStatusLabel = 'Dingin'
-  } else if (isTempHot) {
-    tempStatusClass = 'danger'
-    tempStatusLabel = 'Panas'
-  }
 
   // Evaluasi level air
   const isWaterOk = Boolean(telemetry.level_ok)
@@ -589,7 +580,6 @@ export function OverviewPage({
                 <h3 className="hub-rail-title">Suhu Air</h3>
                 <span className="hub-rail-subtitle">Kondisi termal akuarium</span>
               </div>
-              <span className={`status-tag ${tempStatusClass}`}>{tempStatusLabel}</span>
             </div>
 
             <WaterTempArcGauge temp={telemetry.temp} thresholds={thresholds} />
@@ -619,9 +609,6 @@ export function OverviewPage({
                 <h3 className="hub-rail-title">Level Air</h3>
                 <span className="hub-rail-subtitle">Deteksi ketinggian permukaan</span>
               </div>
-              <span className={`status-tag ${isWaterOk ? 'success' : 'danger'}`}>
-                {isWaterOk ? 'Aman' : 'Hold'}
-              </span>
             </div>
 
             <div className="hub-level-body">
@@ -646,9 +633,6 @@ export function OverviewPage({
                 <h3 className="hub-rail-title">Pakan Terakhir</h3>
                 <span className="hub-rail-subtitle">Dispenser pakan otomatis</span>
               </div>
-              <span className={`status-tag ${lastFeed ? (lastFeed.resultRaw === 'done' || lastFeed.result === 'Sukses' ? 'success' : lastFeed.resultRaw === 'skipped' ? 'warning' : 'danger') : 'success'}`}>
-                {lastFeed ? lastFeed.result : 'Siap'}
-              </span>
             </div>
 
             <div className="hub-feed-body">
@@ -657,7 +641,6 @@ export function OverviewPage({
                 <span className="hub-feed-rel">{lastFeed ? lastFeed.relative : 'Belum ada data'}</span>
               </div>
               <div className="hub-feed-meta-row">
-                <Clock size={13} className="text-dim" />
                 <span>
                   {lastFeed
                     ? `${lastFeed.source} · ${lastFeed.duration_ms} ms`

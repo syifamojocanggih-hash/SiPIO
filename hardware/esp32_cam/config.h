@@ -16,7 +16,7 @@ const char* WIFI_PASSWORD = "$IPIOKUAT123";
 // -------------------------------------------------------------
 // 2. Kredensial Backend Server FastAPI SiPIO
 // -------------------------------------------------------------
-const char* SERVER_HOST   = "10.253.141.219";
+const char* SERVER_HOST   = "10.253.129.112";
 const int   SERVER_PORT   = 8000;
 const char* UPLOAD_PATH   = "/api/camera/upload";
 
@@ -44,7 +44,8 @@ const int CAPTURE_INTERVAL_SEC = 300;
 #define Y9_GPIO_NUM       35
 #define Y8_GPIO_NUM       34
 #define Y7_GPIO_NUM       39
-  #define Y5_GPIO_NUM       21
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
 #define Y4_GPIO_NUM       19
 #define Y3_GPIO_NUM       18
 #define Y2_GPIO_NUM        5

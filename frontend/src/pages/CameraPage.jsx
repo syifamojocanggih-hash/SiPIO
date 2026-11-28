@@ -133,27 +133,10 @@ export function CameraPage({
               <Camera size={20} />
             </div>
             <h1 className="page-title">Pemantauan Kamera Akuarium</h1>
-            <span className={`page-status-badge ${camStatus.online ? 'success' : 'danger'}`}>
-              <span className="pulse-indicator" />
-              {camStatus.online ? 'Kamera Aktif' : 'Kamera Offline'}
-            </span>
           </div>
           <p className="page-subtitle">
             Pemantauan visual aktivitas ikan di akuarium, kondisi air, dan perbandingan sebelum serta sesudah pakan
           </p>
-        </div>
-
-        <div className="page-header-stats">
-          <div className="header-stat-chip">
-            <span className="stat-chip-label">Resolusi Foto</span>
-            <span className="stat-chip-val font-mono">SVGA (800x600)</span>
-          </div>
-          <div className="header-stat-chip">
-            <span className="stat-chip-label">Status Koneksi</span>
-            <span className={`stat-chip-val ${camStatus.online ? 'text-emerald' : 'text-rose'}`}>
-              {camStatus.online ? 'Terhubung' : 'Terputus'}
-            </span>
-          </div>
         </div>
       </div>
 
@@ -212,12 +195,9 @@ export function CameraPage({
 
         {/* Kartu Interaktif Pengganti Brosur Spesifikasi Statis */}
         <div className="card guide-card">
-          <div className="guide-card-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Play size={18} className="text-cyan" />
-              <h3 className="guide-title">Pantau Respons Makan &amp; Kondisi Air</h3>
-            </div>
-            <span className="status-tag success" style={{ fontSize: '0.7rem' }}>Interaktif</span>
+          <div className="guide-card-header">
+            <Play size={18} className="text-cyan" />
+            <h3 className="guide-title">Pantau Respons Makan &amp; Kondisi Air</h3>
           </div>
 
           {/* Strip Mini Telemetri Akuarium Saat Ini */}

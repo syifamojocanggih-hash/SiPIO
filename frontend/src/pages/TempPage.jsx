@@ -98,27 +98,10 @@ export function TempPage({ telemetry, thresholds, tempHistory, onApplyThresholds
               <TrendingUp size={20} />
             </div>
             <h1 className="page-title">Tren & Analisis Suhu Air</h1>
-            <span className={`page-status-badge ${tempStatusClass}`}>
-              <span className="pulse-indicator" />
-              {tempStatusLabel}
-            </span>
           </div>
           <p className="page-subtitle">
             Pemantauan fluktuasi suhu air akuarium terhadap perubahan suhu ruangan sepanjang hari
           </p>
-        </div>
-
-        <div className="page-header-stats">
-          <div className="header-stat-chip">
-            <span className="stat-chip-label">Batas Aman</span>
-            <span className="stat-chip-val font-mono">{thresholds.temp_min}°C - {thresholds.temp_max}°C</span>
-          </div>
-          <div className="header-stat-chip">
-            <span className="stat-chip-label">Profil Akuarium</span>
-            <span className="stat-chip-val text-cyan">
-              {activePreset ? activePreset.name.split(' (')[0] : 'Kustom'}
-            </span>
-          </div>
         </div>
       </div>
 

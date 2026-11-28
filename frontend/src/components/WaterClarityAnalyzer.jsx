@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import {
-  Sparkles,
   RefreshCw,
   CheckCircle2,
   AlertTriangle,
@@ -264,12 +263,8 @@ export function WaterClarityAnalyzer({
             <Droplets size={20} className="text-cyan" />
           </div>
           <div>
-            <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <h2 className="card-title">
               <span>Analisis Kejernihan Air Kolam</span>
-              <span className="status-tag success" style={{ fontSize: '0.68rem', padding: '2px 8px' }}>
-                <Sparkles size={11} />
-                Optical CV
-              </span>
             </h2>
             <p className="card-subtitle">
               Pemeriksaan kekeruhan air &amp; deteksi alga otomatis berbasis ketajaman citra (<em>Laplacian Variance</em>)
@@ -306,11 +301,30 @@ export function WaterClarityAnalyzer({
         {/* Kolom Kiri: Skor Besar & Visual Gauge */}
         <div className="clarity-score-panel">
           <div className="clarity-score-hero">
-            <div className="clarity-score-circle">
-              <span className={`clarity-score-number font-mono ${getScoreColorClass(analysis.score)}`}>
-                {analysis.score}%
-              </span>
-              <span className="clarity-score-label">Indeks Kejernihan</span>
+            <div className="clarity-score-circle" role="img" aria-label={`Diagram kejernihan air ${analysis.score}%`}>
+              <svg className="clarity-donut-svg" viewBox="0 0 100 100" aria-hidden="true">
+                <circle
+                  className="clarity-donut-track"
+                  cx="50"
+                  cy="50"
+                  r="42"
+                />
+                <circle
+                  className={`clarity-donut-fill ${getBarColorClass(analysis.score)}`}
+                  cx="50"
+                  cy="50"
+                  r="42"
+                  strokeDasharray={263.89}
+                  strokeDashoffset={263.89 * (1 - Math.max(0, Math.min(100, analysis.score)) / 100)}
+                  transform="rotate(-90 50 50)"
+                />
+              </svg>
+              <div className="clarity-donut-center">
+                <span className={`clarity-score-number font-mono ${getScoreColorClass(analysis.score)}`}>
+                  {analysis.score}%
+                </span>
+                <span className="clarity-score-label">Kejernihan</span>
+              </div>
             </div>
 
             <div className="clarity-score-meta">

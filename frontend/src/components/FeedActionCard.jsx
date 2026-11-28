@@ -10,8 +10,7 @@ export function FeedActionCard({
   onResetCooldown,
   triggerHaptic,
   scheduleTodayStats,
-  vacationMode,
-  schedules
+  vacationMode
 }) {
   const [duration, setDuration] = useState(thresholds.default_duration_ms || 2000)
   const [feedingState, setFeedingState] = useState('idle') // idle | sending | active | completed
@@ -45,30 +44,6 @@ export function FeedActionCard({
   const remMinutes = Math.floor(remainingCooldownSeconds / 60)
   const remSeconds = remainingCooldownSeconds % 60
   const formattedCountdown = `${String(remMinutes).padStart(2, '0')}:${String(remSeconds).padStart(2, '0')}`
-
-  // Waktu jadwal pakan aktif berikutnya hari ini
-  const nextScheduleTime = useMemo(() => {
-    if (!Array.isArray(schedules) || schedules.length === 0) return null
-    const active = schedules.filter((s) => s.enabled)
-    if (active.length === 0) return null
-    const nowObj = new Date(currentTime)
-    const currentMinutes = nowObj.getHours() * 60 + nowObj.getMinutes()
-    const upcoming = active
-      .map((s) => {
-        const [h, m] = String(s.time || '00:00').split(':').map(Number)
-        return { ...s, totalMins: (h || 0) * 60 + (m || 0) }
-      })
-      .filter((s) => s.totalMins > currentMinutes)
-      .sort((a, b) => a.totalMins - b.totalMins)
-
-    if (upcoming.length > 0) return upcoming[0].time
-    const sorted = [...active].sort((a, b) => {
-      const [h1, m1] = String(a.time).split(':').map(Number)
-      const [h2, m2] = String(b.time).split(':').map(Number)
-      return (h1 * 60 + m1) - (h2 * 60 + m2)
-    })
-    return sorted[0]?.time ? `${sorted[0].time} (Besok)` : null
-  }, [schedules, currentTime])
 
   // Label pakan terakhir
   const lastFeedDisplay = useMemo(() => {
@@ -278,10 +253,6 @@ export function FeedActionCard({
               </h3>
               <p className="card-subtitle">Kondisi operasional, jadwal & proteksi sensor</p>
             </div>
-            <span className="feeder-telemetry-tag">
-              <span className="pulse-indicator" />
-              Realtime
-            </span>
           </div>
 
           <div className="feeder-hero-stats-grid">
@@ -308,9 +279,6 @@ export function FeedActionCard({
                   }} 
                 />
               </div>
-              <span className="feeder-stat-chip-desc">
-                {nextScheduleTime ? `Berikutnya: ${nextScheduleTime}` : 'Semua sesi selesai'}
-              </span>
             </div>
 
             {/* 2. Level Air & Interlock */}
@@ -328,9 +296,6 @@ export function FeedActionCard({
                   style={{ width: isWaterLow ? '30%' : '100%' }} 
                 />
               </div>
-              <span className="feeder-stat-chip-desc">
-                {isWaterLow ? 'Interlock aktif: dispenser ditahan' : 'Sensor float switch kolam aman'}
-              </span>
             </div>
 
             {/* 3. Pakan Terakhir */}
@@ -348,13 +313,6 @@ export function FeedActionCard({
                   style={{ width: isCooldownActive ? `${Math.round(100 - progressPercent)}%` : '100%' }} 
                 />
               </div>
-              <span className="feeder-stat-chip-desc">
-                {isCooldownActive 
-                  ? `Jeda aktif (${formattedCountdown})` 
-                  : effectiveLastFeedTime > 0 
-                  ? `Dispenser siap (~${((lastFeed?.duration_ms || 2000) / 400).toFixed(0)}g)` 
-                  : 'Belum ada pakan tercatat'}
-              </span>
             </div>
 
             {/* 4. Mode Liburan */}
@@ -372,9 +330,6 @@ export function FeedActionCard({
                   style={{ width: vacationMode?.enabled ? '100%' : '50%' }} 
                 />
               </div>
-              <span className="feeder-stat-chip-desc">
-                {vacationMode?.enabled ? 'Porsi hemat pakan otomatis' : 'Jadwal pemberian reguler'}
-              </span>
             </div>
           </div>
         </div>

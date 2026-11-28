@@ -89,10 +89,6 @@ export function FeederPage({
               <PlayCircle size={20} />
             </div>
             <h1 className="page-title">Pakan & Jadwal Otomatis</h1>
-            <span className="page-status-badge">
-              <span className="pulse-indicator" />
-              Servo Feeder Siap
-            </span>
           </div>
           <p className="page-subtitle">
             Kontrol servo dispenser pakan secara instan, atur jadwal feeding harian otomatis, dan tinjau riwayat audit log
@@ -112,7 +108,6 @@ export function FeederPage({
           triggerHaptic={triggerHaptic}
           scheduleTodayStats={scheduleTodayStats}
           vacationMode={vacationMode}
-          schedules={schedules}
         />
       </div>
 

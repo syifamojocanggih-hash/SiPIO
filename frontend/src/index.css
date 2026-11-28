@@ -564,23 +564,6 @@ a:focus-visible {
   white-space: nowrap;
 }
 
-/* Compact switch for sidebar display settings */
-.switch-sm {
-  width: 38px;
-  height: 22px;
-}
-
-.switch-sm .slider:before {
-  height: 16px;
-  width: 16px;
-  left: 2px;
-  bottom: 2px;
-}
-
-.switch-sm input:checked + .slider:before {
-  transform: translateX(16px);
-}
-
 /* Main Content Area */
 .app-main-content {
   flex: 1;
@@ -1633,6 +1616,7 @@ a:focus-visible {
   display: inline-block;
   width: 48px;
   height: 26px;
+  flex-shrink: 0;
 }
 
 .switch input {
@@ -1652,6 +1636,8 @@ a:focus-visible {
   border: 1px solid var(--border-color);
   transition: 0.2s;
   border-radius: 34px;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .slider:before {
@@ -1660,10 +1646,12 @@ a:focus-visible {
   height: 18px;
   width: 18px;
   left: 3px;
-  bottom: 3px;
-  background-color: #ffffff;
+  top: 50%;
+  transform: translateY(-50%);
+  background-color: var(--text-dim);
   transition: 0.2s;
   border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
 }
 
 input:checked + .slider {
@@ -1672,7 +1660,27 @@ input:checked + .slider {
 }
 
 input:checked + .slider:before {
-  transform: translateX(22px);
+  transform: translate(22px, -50%);
+  background-color: #ffffff;
+}
+
+/* Compact switch for sidebar display settings */
+.switch.switch-sm {
+  width: 38px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.switch.switch-sm .slider:before {
+  height: 14px;
+  width: 14px;
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.switch.switch-sm input:checked + .slider:before {
+  transform: translate(16px, -50%);
 }
 
 /* Feed Log Table (D-05, D-09) */
@@ -3087,8 +3095,11 @@ input:checked + .slider:before {
 }
 
 .autoscan-slider {
-  width: 34px;
-  height: 18px;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   background-color: var(--bg-card-hover);
   border: 1px solid var(--border-color);
   border-radius: 20px;
@@ -3099,8 +3110,9 @@ input:checked + .slider:before {
 .autoscan-slider::before {
   content: '';
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 50%;
+  left: 3px;
+  transform: translateY(-50%);
   width: 12px;
   height: 12px;
   background-color: var(--text-dim);
@@ -3114,7 +3126,7 @@ input:checked + .slider:before {
 }
 
 .clarity-autoscan-toggle input:checked + .autoscan-slider::before {
-  transform: translateX(16px);
+  transform: translate(16px, -50%);
   background-color: #ffffff;
 }
 
@@ -3168,33 +3180,71 @@ input:checked + .slider:before {
 }
 
 .clarity-score-circle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 104px;
+  height: 104px;
+  flex-shrink: 0;
+}
+
+.clarity-donut-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.clarity-donut-track {
+  fill: var(--bg-card);
+  stroke: var(--border-color);
+  stroke-width: 8;
+  opacity: 0.45;
+}
+
+.clarity-donut-fill {
+  fill: none;
+  stroke-width: 8.5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 450ms ease, stroke 300ms ease;
+}
+
+.clarity-donut-fill.success {
+  stroke: var(--status-emerald);
+}
+
+.clarity-donut-fill.warning {
+  stroke: var(--status-amber);
+}
+
+.clarity-donut-fill.danger {
+  stroke: var(--status-rose);
+}
+
+.clarity-donut-center {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 88px;
-  height: 88px;
-  border-radius: 50%;
-  background-color: var(--bg-card);
-  border: 2px solid var(--border-color);
-  box-shadow: var(--shadow-sm);
-  flex-shrink: 0;
   text-align: center;
-  padding: 4px;
+  pointer-events: none;
 }
 
 .clarity-score-number {
-  font-size: 1.65rem;
+  font-size: 1.45rem;
   font-weight: 800;
   line-height: 1;
 }
 
 .clarity-score-label {
-  font-size: 0.62rem;
+  font-size: 0.56rem;
   color: var(--text-dim);
   text-transform: uppercase;
   font-weight: 700;
-  margin-top: 4px;
+  letter-spacing: 0.03em;
+  margin-top: 3px;
 }
 
 .clarity-score-meta {
@@ -3733,7 +3783,7 @@ input:checked + .slider:before {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 16px;
   padding: 12px 16px;
   border-radius: var(--radius-sm);
@@ -3745,6 +3795,8 @@ input:checked + .slider:before {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  flex: 1;
+  min-width: 0;
 }
 
 .theme-current-label {

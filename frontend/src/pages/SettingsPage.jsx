@@ -6,8 +6,6 @@ import {
   Save,
   RotateCcw,
   Sun,
-  Moon,
-  Contrast,
   Wifi,
   CheckCircle2,
   Database,
@@ -70,10 +68,6 @@ export function SettingsPage({
               <Settings size={20} />
             </div>
             <h1 className="page-title">Konfigurasi Sistem SiPIO</h1>
-            <span className="page-status-badge">
-              <span className="pulse-indicator" />
-              Akuarium Indoor
-            </span>
           </div>
           <p className="page-subtitle">
             Konfigurasi ambang batas alarm suhu air, durasi dispenser pakan, notifikasi darurat, serta preferensi tema
@@ -229,15 +223,20 @@ export function SettingsPage({
               </p>
             </div>
 
-            <button
-              type="button"
-              className="theme-switch-btn"
-              onClick={onToggleBrowserNotif}
-              disabled={notifPermission === 'unsupported'}
+            <label
+              className="switch"
+              title={alertPrefs?.browserNotif ? 'Matikan Popup Notifikasi' : 'Aktifkan Popup Notifikasi'}
+              style={notifPermission === 'unsupported' ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
             >
-              <Bell size={18} />
-              <span>{alertPrefs?.browserNotif ? 'Matikan Popup' : 'Aktifkan Popup'}</span>
-            </button>
+              <input
+                type="checkbox"
+                aria-label="Notifikasi Popup Browser"
+                checked={Boolean(alertPrefs?.browserNotif)}
+                disabled={notifPermission === 'unsupported'}
+                onChange={onToggleBrowserNotif}
+              />
+              <span className="slider" />
+            </label>
           </div>
 
           <div className="theme-toggle-row" style={{ marginTop: '12px' }}>
@@ -250,14 +249,18 @@ export function SettingsPage({
               </p>
             </div>
 
-            <button
-              type="button"
-              className="theme-switch-btn"
-              onClick={onToggleSoundAlert}
+            <label
+              className="switch"
+              title={alertPrefs?.soundAlert ? 'Matikan Alarm Suara' : 'Aktifkan Alarm Suara'}
             >
-              <Volume2 size={18} />
-              <span>{alertPrefs?.soundAlert ? 'Matikan Suara' : 'Aktifkan Suara'}</span>
-            </button>
+              <input
+                type="checkbox"
+                aria-label="Alarm Suara Peringatan"
+                checked={Boolean(alertPrefs?.soundAlert)}
+                onChange={onToggleSoundAlert}
+              />
+              <span className="slider" />
+            </label>
           </div>
 
           <div style={{ marginTop: '14px', display: 'flex', justifyContent: 'flex-end' }}>
@@ -298,17 +301,21 @@ export function SettingsPage({
               </p>
             </div>
 
-            <button
-              type="button"
-              className="theme-switch-btn"
-              onClick={() => {
-                if (triggerHaptic) triggerHaptic(30)
-                toggleTheme()
-              }}
+            <label
+              className="switch"
+              title={theme === 'dark' ? 'Ganti ke Mode Siang' : 'Ganti ke Mode Malam'}
             >
-              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-              <span>{theme === 'dark' ? 'Ganti ke Mode Siang' : 'Ganti ke Mode Malam'}</span>
-            </button>
+              <input
+                type="checkbox"
+                aria-label="Mode Malam"
+                checked={theme === 'dark'}
+                onChange={() => {
+                  if (triggerHaptic) triggerHaptic(30)
+                  toggleTheme()
+                }}
+              />
+              <span className="slider" />
+            </label>
           </div>
 
           <div className="theme-toggle-row" style={{ marginTop: '12px' }}>
@@ -323,17 +330,21 @@ export function SettingsPage({
               </p>
             </div>
 
-            <button
-              type="button"
-              className="theme-switch-btn"
-              onClick={() => {
-                if (triggerHaptic) triggerHaptic(30)
-                if (toggleContrast) toggleContrast()
-              }}
+            <label
+              className="switch"
+              title={contrast === 'high' ? 'Kembalikan Kontras Standar' : 'Aktifkan Kontras Tinggi'}
             >
-              <Contrast size={18} />
-              <span>{contrast === 'high' ? 'Kembalikan Kontras Standar' : 'Aktifkan Kontras Tinggi'}</span>
-            </button>
+              <input
+                type="checkbox"
+                aria-label="Kontras Tinggi"
+                checked={contrast === 'high'}
+                onChange={() => {
+                  if (triggerHaptic) triggerHaptic(30)
+                  if (toggleContrast) toggleContrast()
+                }}
+              />
+              <span className="slider" />
+            </label>
           </div>
         </div>
 
