@@ -436,8 +436,17 @@ void loadSchedulesFromFS() {
   if (!LittleFS.exists("/schedules.json")) {
     Serial.println(F("[LittleFS] Belum ada file schedules.json. Menggunakan default."));
     totalSchedules = 2;
-    schedules[0] = {1, "07:00", 2000, true};
-    schedules[1] = {2, "16:30", 2000, true};
+   schedules[0].id = 1;
+    strncpy(schedules[0].timeStr, "07:00", 5);
+    schedules[0].timeStr[5] = '\0';
+    schedules[0].durationMs = 2000;
+    schedules[0].enabled = true;
+
+    schedules[1].id = 2;
+    strncpy(schedules[1].timeStr, "16:30", 5);
+    schedules[1].timeStr[5] = '\0';
+    schedules[1].durationMs = 2000;
+    schedules[1].enabled = true;
     return;
   }
 
