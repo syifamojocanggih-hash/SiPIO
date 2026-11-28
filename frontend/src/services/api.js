@@ -16,6 +16,34 @@ export const WS_URL = import.meta.env.VITE_WS_URL || (
     : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/telemetry`
 )
 
+const AUTH_TOKEN_KEY = 'sipio-auth-token'
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token)
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthToken() {
+  try {
+    localStorage.removeItem(AUTH_TOKEN_KEY)
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /**
  * Helper to perform fetch with JSON handling and timeout
  */
@@ -23,6 +51,7 @@ async function fetchJson(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), options.timeout || 5000)
+  const token = getAuthToken()
 
   try {
     const res = await fetch(url, {
@@ -30,6 +59,7 @@ async function fetchJson(endpoint, options = {}) {
       signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...options.headers
       }
     })
@@ -157,5 +187,24 @@ export const api = {
     return fetchJson(`/alerts/${alertId}/ack`, {
       method: 'PUT'
     })
+  },
+
+  // 11. Authentication (Register, Login, Profile)
+  async register({ name, email, password }) {
+    return fetchJson('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, password })
+    })
+  },
+
+  async login({ email, password }) {
+    return fetchJson('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    })
+  },
+
+  async getMe() {
+    return fetchJson('/auth/me')
   }
 }

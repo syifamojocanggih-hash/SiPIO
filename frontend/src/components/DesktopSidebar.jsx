@@ -10,7 +10,9 @@ import {
   Contrast,
   SlidersHorizontal,
   Download,
-  CheckCircle
+  CheckCircle,
+  LogOut,
+  User
 } from 'lucide-react'
 
 export function DesktopSidebar({
@@ -22,7 +24,9 @@ export function DesktopSidebar({
   contrast = 'normal',
   toggleContrast,
   pwaState,
-  triggerHaptic
+  triggerHaptic,
+  authUser,
+  onLogout
 }) {
   const navItems = [
     {
@@ -176,6 +180,27 @@ export function DesktopSidebar({
             <Download size={16} />
             <span>Pasang App PWA</span>
           </button>
+        )}
+
+        {authUser && (
+          <div className="sidebar-user-card">
+            <div className="sidebar-user-meta">
+              <User size={15} className="text-cyan" />
+              <div className="sidebar-user-text">
+                <strong>{authUser.name}</strong>
+                <span>{authUser.email}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="sidebar-logout-btn"
+              onClick={onLogout}
+              title="Keluar dari akun"
+              aria-label="Keluar dari akun"
+            >
+              <LogOut size={15} />
+            </button>
+          </div>
         )}
       </div>
     </aside>

@@ -7,9 +7,10 @@ import { FeederPage } from './pages/FeederPage'
 import { CameraPage } from './pages/CameraPage'
 import { TempPage } from './pages/TempPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { AuthPage } from './pages/AuthPage'
 import { usePWA } from './hooks/usePWA'
 import { useIoTConnection } from './hooks/useIoTConnection'
-import { api } from './services/api'
+import { api, getAuthToken, setAuthToken, clearAuthToken } from './services/api'
 import {
   INITIAL_TELEMETRY,
   INITIAL_THRESHOLDS,
@@ -58,6 +59,51 @@ export default function App() {
 
   // Navigation tab state (synced across desktop sidebar & mobile bottom bar)
   const [activeTab, setActiveTab] = useState('overview')
+
+  // Auth session state
+  const [authUser, setAuthUser] = useState(() => {
+    const token = getAuthToken()
+    if (!token) return null
+    return readStoredJson('sipio-auth-user', null)
+  })
+
+  useEffect(() => {
+    const token = getAuthToken()
+    if (!token) return
+    let active = true
+    api.getMe()
+      .then((res) => {
+        if (!active || !res?.user) return
+        setAuthUser(res.user)
+        localStorage.setItem('sipio-auth-user', JSON.stringify(res.user))
+      })
+      .catch((err) => {
+        if (!active) return
+        if (err?.status === 401) {
+          clearAuthToken()
+          localStorage.removeItem('sipio-auth-user')
+          setAuthUser(null)
+        }
+      })
+    return () => { active = false }
+  }, [])
+
+  const handleAuthSuccess = useCallback((result) => {
+    if (result?.access_token) {
+      setAuthToken(result.access_token)
+    }
+    if (result?.user) {
+      localStorage.setItem('sipio-auth-user', JSON.stringify(result.user))
+      setAuthUser(result.user)
+    }
+  }, [])
+
+  const handleLogout = useCallback(() => {
+    clearAuthToken()
+    localStorage.removeItem('sipio-auth-user')
+    setAuthUser(null)
+    setActiveTab('overview')
+  }, [])
 
   // PWA hook
   const pwaState = usePWA()
@@ -869,6 +915,16 @@ export default function App() {
     pwaState.triggerHaptic(50)
   }
 
+  if (!authUser) {
+    return (
+      <AuthPage
+        onAuthSuccess={handleAuthSuccess}
+        theme={theme}
+        toggleTheme={toggleTheme}
+      />
+    )
+  }
+
   return (
     <div className="app-layout">
       {/* Desktop Sidebar (visible on desktop >= 1024px) */}
@@ -882,6 +938,8 @@ export default function App() {
         toggleContrast={toggleContrast}
         pwaState={pwaState}
         triggerHaptic={pwaState.triggerHaptic}
+        authUser={authUser}
+        onLogout={handleLogout}
       />
 
       {/* Main Content Area */}
@@ -983,6 +1041,8 @@ export default function App() {
             onToggleBrowserNotif={handleToggleBrowserNotif}
             onToggleSoundAlert={handleToggleSoundAlert}
             onTestAlertNotification={handleTestAlertNotification}
+            authUser={authUser}
+            onLogout={handleLogout}
           />
         )}
       </main>

@@ -10,7 +10,9 @@ import {
   CheckCircle2,
   Database,
   Bell,
-  Volume2
+  Volume2,
+  LogOut,
+  User
 } from 'lucide-react'
 
 export function SettingsPage({
@@ -30,7 +32,9 @@ export function SettingsPage({
   notifPermission,
   onToggleBrowserNotif,
   onToggleSoundAlert,
-  onTestAlertNotification
+  onTestAlertNotification,
+  authUser,
+  onLogout
 }) {
   const [formData, setFormData] = useState({ ...thresholds })
   const [saveSuccess, setSaveSuccess] = useState(false)
@@ -432,6 +436,26 @@ export function SettingsPage({
               <span>Reset Semua Data ke Default</span>
             </button>
           </div>
+
+          {authUser && onLogout && (
+            <div className="theme-toggle-row" style={{ marginTop: '14px' }}>
+              <div className="theme-toggle-info">
+                <span className="theme-current-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <User size={15} className="text-cyan" />
+                  Akun Aktif: <strong>{authUser.name}</strong>
+                </span>
+                <p className="theme-current-desc">{authUser.email}</p>
+              </div>
+              <button
+                type="button"
+                className="btn-outline-danger"
+                onClick={onLogout}
+              >
+                <LogOut size={15} />
+                <span>Keluar</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Submit Bar */}

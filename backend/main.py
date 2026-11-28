@@ -1,8 +1,12 @@
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import math
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,7 +14,7 @@ from typing import List, Optional
 
 from fastapi import (
     FastAPI, WebSocket, WebSocketDisconnect, HTTPException,
-    status, Depends, UploadFile, File, Form, Query
+    status, Depends, UploadFile, File, Form, Query, Header
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -21,7 +25,7 @@ from sqlalchemy.orm import Session
 from database import (
     init_db, get_db, SessionLocal,
     DeviceModel, TelemetryLogModel, FeedLogModel, ScheduleModel, ThresholdModel,
-    AlertModel, CameraSnapshotModel
+    AlertModel, CameraSnapshotModel, UserModel
 )
 
 # Setup direktori penyimpanan foto ESP32-CAM
@@ -1490,3 +1494,160 @@ async def websocket_telemetry_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.error(f"WebSocket exception: {e}")
         ws_manager.disconnect(websocket)
+
+
+# -------------------------------------------------------------
+# Authentication (Register, Login, Token Verification)
+# -------------------------------------------------------------
+AUTH_SECRET_KEY = os.getenv("SIPIO_SECRET_KEY", "sipio-local-dev-secret-change-in-prod")
+AUTH_TOKEN_TTL_SECONDS = 7 * 24 * 3600
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+    return f"{salt}${digest}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        salt, expected_digest = stored_hash.split("$", 1)
+    except ValueError:
+        return False
+    actual_digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+    return hmac.compare_digest(actual_digest, expected_digest)
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + padding)
+
+
+def create_access_token(user: UserModel) -> str:
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    payload = _b64url_encode(json.dumps({
+        "sub": str(user.id),
+        "email": user.email,
+        "role": user.role,
+        "exp": int(time.time()) + AUTH_TOKEN_TTL_SECONDS
+    }, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{header}.{payload}".encode("ascii")
+    sig = hmac.new(AUTH_SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    return f"{header}.{payload}.{_b64url_encode(sig)}"
+
+
+def decode_access_token(token: str) -> dict:
+    try:
+        header_b64, payload_b64, sig_b64 = token.split(".", 2)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Format token tidak valid.")
+
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    expected_sig = hmac.new(AUTH_SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token tidak dapat dibaca.")
+
+    if not hmac.compare_digest(actual_sig, expected_sig):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Tanda tangan token tidak valid.")
+
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesi login telah berakhir. Silakan masuk kembali.")
+
+    return payload
+
+
+def _serialize_user(user: UserModel) -> dict:
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "role": user.role,
+        "created_at": user.created_at
+    }
+
+
+def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db)
+) -> UserModel:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Autentikasi diperlukan.")
+    token = authorization.split(" ", 1)[1].strip()
+    payload = decode_access_token(token)
+    user_id = payload.get("sub")
+    if not user_id or not str(user_id).isdigit():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token pengguna tidak valid.")
+    user = db.query(UserModel).filter(UserModel.id == int(user_id)).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Pengguna tidak ditemukan.")
+    return user
+
+
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+async def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
+    clean_name = req.name.strip()
+    clean_email = req.email.strip().lower()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Nama lengkap wajib diisi.")
+    if "@" not in clean_email or "." not in clean_email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Format email tidak valid.")
+
+    existing = db.query(UserModel).filter(UserModel.email == clean_email).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="Email sudah terdaftar. Silakan masuk menggunakan akun Anda.")
+
+    new_user = UserModel(
+        name=clean_name,
+        email=clean_email,
+        password_hash=hash_password(req.password),
+        role="operator"
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    token = create_access_token(new_user)
+    logger.info(f"Akun baru terdaftar: {clean_email}")
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": _serialize_user(new_user)
+    }
+
+
+@app.post("/api/auth/login")
+async def login_user(req: LoginRequest, db: Session = Depends(get_db)):
+    clean_email = req.email.strip().lower()
+    user = db.query(UserModel).filter(UserModel.email == clean_email).first()
+    if not user or not verify_password(req.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Email atau kata sandi salah.")
+
+    token = create_access_token(user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": _serialize_user(user)
+    }
+
+
+@app.get("/api/auth/me")
+async def get_auth_me(current_user: UserModel = Depends(get_current_user)):
+    return {"user": _serialize_user(current_user)}
