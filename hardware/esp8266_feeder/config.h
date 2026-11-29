@@ -4,7 +4,7 @@
 const char* WIFI_SSID     = "SIPIO";
 const char* WIFI_PASSWORD = "$IPIOKUAT123";
 
-const char* MQTT_SERVER   = "10.253.129.112";
+const char* MQTT_SERVER   = "10.148.178.160";
 const int   MQTT_PORT     = 1883;
 const char* MQTT_USER     = "";
 const char* MQTT_PASSWORD = "";

@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 import logging
-import math
 import os
 import secrets
 import time
@@ -70,11 +69,11 @@ LEGACY_TOPIC_SCHEDULES = "sipio/feeder/schedules"
 # Data Models (Pydantic v2)
 # -------------------------------------------------------------
 class TelemetryData(BaseModel):
-    temp: float = Field(28.4, description="Suhu air kolam dari sensor DS18B20 (°C)")
+    temp: float = Field(0.0, description="Suhu air kolam dari sensor DS18B20 (°C)")
     level_ok: bool = Field(True, description="Level air kolam aman (Float Switch GPIO14)")
-    rssi: int = Field(-61, description="Kekuatan sinyal WiFi ESP8266 (dBm)")
-    esp_online: bool = Field(True, description="Status online modul feeder ESP8266")
-    cam_online: bool = Field(True, description="Status online modul kamera ESP32-CAM")
+    rssi: int = Field(0, description="Kekuatan sinyal WiFi ESP8266 (dBm)")
+    esp_online: bool = Field(False, description="Status online modul feeder ESP8266")
+    cam_online: bool = Field(False, description="Status online modul kamera ESP32-CAM")
     timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
 
 class FeedRequest(BaseModel):
@@ -95,114 +94,25 @@ class ScheduleCreate(BaseModel):
     duration_ms: int = Field(2000, ge=500, le=5000)
     days: str = Field("Setiap Hari")
 
-class ScheduleUpdate(BaseModel):
-    time: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
-    duration_ms: Optional[int] = Field(None, ge=500, le=5000)
-    days: Optional[str] = None
-    enabled: Optional[bool] = None
-    synced: Optional[bool] = None
-
 class ThresholdsConfig(BaseModel):
-    temp_min: float = Field(24.0, ge=0.0, le=45.0)
-    temp_max: float = Field(32.0, ge=0.0, le=50.0)
-    min_gap_min: int = Field(30, ge=1, le=1440)
-    default_duration_ms: int = Field(2000, ge=500, le=5000)
-    offline_after_s: int = Field(60, ge=10, le=3600)
-    camera_interval_s: int = Field(300, ge=10, le=86400)
-
-class TelemetryIngestRequest(BaseModel):
-    temp: float = Field(..., ge=0.0, le=60.0, description="Pembacaan suhu DS18B20 (°C)")
-    level_ok: bool = Field(True, description="Status Float Switch (True = aman)")
-    rssi: int = Field(-61, ge=-120, le=0, description="Kekuatan sinyal WiFi (dBm)")
-    device_id: str = Field("feeder01")
+    temp_min: float = 24.0
+    temp_max: float = 32.0
+    min_gap_min: int = 30
+    default_duration_ms: int = 2000
+    offline_after_s: int = 60
+    camera_interval_s: int = 300
 
 # -------------------------------------------------------------
-# Profil Kalibrasi Hardware (Sesuai hardware/esp8266_feeder/config.h & esp32_cam/config.h)
-# -------------------------------------------------------------
-HARDWARE_PROFILE = {
-    "wifi_ssid": "SIPIO",
-    "server_host": "10.253.129.112",
-    "esp8266_feeder": {
-        "mqtt_client_id": "sipio_esp8266_feeder",
-        "mqtt_port": 1883,
-        "telemetry_interval_ms": 5000,
-        "pins": {
-            "ds18b20_gpio": 4,
-            "float_switch_gpio": 14,
-            "float_active_low": True,
-            "servo_gpio": 5,
-            "led_status_gpio": 2
-        }
-    },
-    "esp32_cam": {
-        "server_port": 8000,
-        "upload_path": "/api/camera/upload",
-        "camera_area": "kolam",
-        "capture_interval_sec": 300,
-        "flash_led_pin": 4
-    }
-}
-
-# -------------------------------------------------------------
-# In-Memory State (Disinkronkan dari Database & Real-Time Hardware)
+# In-Memory State
 # -------------------------------------------------------------
 current_telemetry = TelemetryData()
 current_thresholds = ThresholdsConfig()
 start_time = time.time()
 mqtt_connected = False
-last_feed_epoch_s: float = 0.0  # Merekam epoch pemberian pakan terakhir untuk validasi jeda antar pakan
-last_mqtt_telemetry_ms: int = 0
-last_http_ingest_ms: int = 0
-last_alert_ts_by_type: dict[str, float] = {}
+has_real_telemetry = False
+esp_last_seen_ms: int = 0
+last_feed_epoch_s: float = 0.0  # Merekam epoch pemberian pakan terakhir untuk validasi jeda 30 menit
 main_event_loop: Optional[asyncio.AbstractEventLoop] = None
-MAX_CAMERA_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB batas aman unggahan snapshot ESP32-CAM
-
-def get_data_source() -> str:
-    """Menentukan sumber data aktif saat ini secara jujur: live hardware, DB cache, atau fallback simulasi."""
-    now_ms = int(time.time() * 1000)
-    stale_limit_ms = current_thresholds.offline_after_s * 1000
-    if mqtt_connected and last_mqtt_telemetry_ms > 0 and (now_ms - last_mqtt_telemetry_ms) <= stale_limit_ms:
-        return "live_mqtt"
-    if last_http_ingest_ms > 0 and (now_ms - last_http_ingest_ms) <= stale_limit_ms:
-        return "live_http"
-    if mqtt_connected:
-        return "database_cached"
-    return "simulation_fallback"
-
-def evaluate_and_record_alerts(db_session: Session, temp: float, level_ok: bool, device_id: str = "feeder01"):
-    """Mengevaluasi pembacaan sensor nyata terhadap thresholds dan mencatat alert (cooldown 5 menit per tipe)."""
-    now_s = time.time()
-    now_ms = int(now_s * 1000)
-    cooldown_s = 300
-
-    alerts_to_emit = []
-    if not level_ok:
-        alerts_to_emit.append(("level_low", "Level air kolam di bawah batas aman (Float Switch GPIO14)."))
-    if temp < current_thresholds.temp_min or temp > current_thresholds.temp_max:
-        alerts_to_emit.append((
-            "temp_abnormal",
-            f"Suhu air kolam {temp:.1f}°C di luar batas ideal ({current_thresholds.temp_min:.1f}-{current_thresholds.temp_max:.1f}°C)."
-        ))
-
-    created_alerts = []
-    for alert_type, message in alerts_to_emit:
-        last_sent = last_alert_ts_by_type.get(alert_type, 0.0)
-        if now_s - last_sent >= cooldown_s:
-            last_alert_ts_by_type[alert_type] = now_s
-            alert_row = AlertModel(
-                device_id=device_id,
-                ts=now_ms,
-                alert_type=alert_type,
-                message=message,
-                acknowledged=False
-            )
-            db_session.add(alert_row)
-            created_alerts.append({"type": alert_type, "message": message, "ts": now_ms})
-
-    if created_alerts:
-        db_session.commit()
-        for alt in created_alerts:
-            schedule_ws_broadcast({"type": "alert", "data": alt})
 
 # -------------------------------------------------------------
 # WebSocket Connection Manager
@@ -218,7 +128,9 @@ class ConnectionManager:
         # Kirim telemetri awal segera setelah koneksi terbuka
         await websocket.send_json({
             "type": "telemetry",
-            "data": current_telemetry.model_dump()
+            "data": current_telemetry.model_dump(),
+            "mqtt_connected": mqtt_connected,
+            "has_real_telemetry": has_real_telemetry
         })
 
     def disconnect(self, websocket: WebSocket):
@@ -237,16 +149,16 @@ class ConnectionManager:
 ws_manager = ConnectionManager()
 
 def schedule_ws_broadcast(message: dict):
-    """Menjadwalkan broadcast WebSocket secara thread-safe dari thread MQTT latar belakang."""
-    if main_event_loop and main_event_loop.is_running():
+    """Menjadwalkan broadcast WebSocket secara thread-safe dari thread callback MQTT"""
+    if main_event_loop and not main_event_loop.is_closed():
         asyncio.run_coroutine_threadsafe(ws_manager.broadcast(message), main_event_loop)
 
 # -------------------------------------------------------------
 # MQTT Client Handler
 # -------------------------------------------------------------
-def on_mqtt_connect(client, userdata, flags, reason_code, properties=None):
+def on_mqtt_connect(client, userdata, flags, rc, properties=None):
     global mqtt_connected
-    if reason_code == 0:
+    if rc == 0:
         mqtt_connected = True
         logger.info(f"Terhubung ke broker MQTT ({MQTT_BROKER_HOST}:{MQTT_BROKER_PORT})")
         client.subscribe([
@@ -261,30 +173,37 @@ def on_mqtt_connect(client, userdata, flags, reason_code, properties=None):
         ])
     else:
         mqtt_connected = False
-        logger.warning(f"Koneksi broker MQTT gagal dengan kode respon: {reason_code}")
+        logger.warning(f"Koneksi broker MQTT gagal dengan kode respon: {rc}")
 
-def on_mqtt_disconnect(client, userdata, disconnect_flags, reason_code, properties=None):
+def on_mqtt_disconnect(client, userdata, rc, properties=None):
     global mqtt_connected
     mqtt_connected = False
-    logger.warning(f"Terputus dari broker MQTT (kode: {reason_code}). Menjalankan fallback simulasi internal.")
+    logger.warning("Terputus dari broker MQTT.")
 
 def on_mqtt_message(client, userdata, msg):
-    global last_feed_epoch_s, last_mqtt_telemetry_ms
+    global has_real_telemetry, esp_last_seen_ms, last_feed_epoch_s
     try:
         topic = msg.topic
         payload_str = msg.payload.decode('utf-8')
-        
+        now_ms = int(time.time() * 1000)
+
         if topic in [TOPIC_TELEMETRY, LEGACY_TOPIC_TELEMETRY]:
             payload = json.loads(payload_str)
-            now_ms = int(time.time() * 1000)
+            # Abaikan payload event feed/skip yang ikut ter-publish ke TOPIC_TELEMETRY oleh firmware
+            if "temp" not in payload and "rssi" not in payload:
+                current_telemetry.esp_online = True
+                esp_last_seen_ms = now_ms
+                return
+
             current_telemetry.temp = float(payload.get("temp", current_telemetry.temp))
             current_telemetry.level_ok = bool(payload.get("level_ok", current_telemetry.level_ok))
             current_telemetry.rssi = int(payload.get("rssi", current_telemetry.rssi))
             current_telemetry.esp_online = True
             current_telemetry.timestamp = now_ms
-            last_mqtt_telemetry_ms = now_ms
+            esp_last_seen_ms = now_ms
+            has_real_telemetry = True
 
-            # Rekam pembacaan sensor nyata ke database & evaluasi alert otomatis
+            # Rekam pembacaan sensor nyata ke database
             try:
                 with SessionLocal() as db_session:
                     db_session.add(TelemetryLogModel(
@@ -299,58 +218,94 @@ def on_mqtt_message(client, userdata, msg):
                         dev.is_online = True
                         dev.last_seen = now_ms
                     db_session.commit()
-                    evaluate_and_record_alerts(db_session, current_telemetry.temp, current_telemetry.level_ok)
             except Exception as db_err:
                 logger.warning(f"Gagal mencatat telemetri MQTT ke database: {db_err}")
 
+            # Siarkan secara real-time ke semua dashboard WebSocket
             schedule_ws_broadcast({
                 "type": "telemetry",
                 "data": current_telemetry.model_dump(),
                 "mqtt_connected": mqtt_connected,
-                "data_source": get_data_source()
+                "has_real_telemetry": True
             })
 
         elif topic in [TOPIC_FEEDER_STATUS, LEGACY_TOPIC_FEEDER_STATUS]:
-            current_telemetry.esp_online = (payload_str.lower() == "online")
+            is_online = (payload_str.strip().lower() == "online")
+            current_telemetry.esp_online = is_online
+            if is_online:
+                esp_last_seen_ms = now_ms
             try:
                 with SessionLocal() as db_session:
                     dev = db_session.query(DeviceModel).filter_by(id="feeder01").first()
                     if dev:
-                        dev.is_online = current_telemetry.esp_online
-                        dev.last_seen = int(time.time() * 1000)
+                        dev.is_online = is_online
+                        dev.last_seen = now_ms
                         db_session.commit()
             except Exception:
                 pass
+            schedule_ws_broadcast({
+                "type": "telemetry",
+                "data": current_telemetry.model_dump(),
+                "mqtt_connected": mqtt_connected,
+                "has_real_telemetry": has_real_telemetry
+            })
 
         elif topic in [TOPIC_CAM_STATUS, LEGACY_TOPIC_CAM_STATUS]:
-            current_telemetry.cam_online = (payload_str.lower() == "online")
+            current_telemetry.cam_online = (payload_str.strip().lower() == "online")
+            schedule_ws_broadcast({
+                "type": "telemetry",
+                "data": current_telemetry.model_dump(),
+                "mqtt_connected": mqtt_connected,
+                "has_real_telemetry": has_real_telemetry
+            })
 
         elif topic == TOPIC_EVENT_FEED:
             try:
                 payload = json.loads(payload_str)
+                src = payload.get("source", "Jadwal Otomatis (ESP)")
+                dur = int(payload.get("duration_ms", 2000))
+                reason = payload.get("reason", "Selesai tepat waktu")
+                last_feed_epoch_s = time.time()
+
                 with SessionLocal() as db_session:
-                    new_feed = FeedLogModel(
-                        device_id="feeder01",
-                        timestamp_str=time.strftime("%d %b %Y %H:%M:%S"),
-                        source=payload.get("source", "Jadwal Otomatis (ESP)"),
-                        duration_ms=int(payload.get("duration_ms", 2000)),
-                        result="done",
-                        reason="Berhasil: Diberikan oleh ESP8266 sesuai jadwal"
-                    )
-                    db_session.add(new_feed)
-                    db_session.commit()
-                    db_session.refresh(new_feed)
-                    last_feed_epoch_s = time.time()
+                    # Hindari duplikasi jika perintah manual dari dashboard baru saja dicatat dalam 15 detik terakhir
+                    recent_manual = None
+                    if "Manual" in src:
+                        recent_manual = (
+                            db_session.query(FeedLogModel)
+                            .filter(FeedLogModel.result == "done")
+                            .order_by(FeedLogModel.id.desc())
+                            .first()
+                        )
+                    if recent_manual and (time.time() - last_feed_epoch_s < 15) and "Manual" in recent_manual.source and recent_manual.duration_ms == dur and "Dikonfirmasi" not in recent_manual.reason:
+                        recent_manual.reason = f"Dikonfirmasi ESP8266: {reason} ({dur}ms)"
+                        db_session.commit()
+                        db_session.refresh(recent_manual)
+                        target_log = recent_manual
+                    else:
+                        target_log = FeedLogModel(
+                            device_id="feeder01",
+                            timestamp_str=time.strftime("%d %b %Y %H:%M:%S"),
+                            source=src,
+                            duration_ms=dur,
+                            result="done",
+                            reason=reason
+                        )
+                        db_session.add(target_log)
+                        db_session.commit()
+                        db_session.refresh(target_log)
+
+                    log_entry = {
+                        "id": target_log.id,
+                        "timestamp": target_log.timestamp_str,
+                        "source": target_log.source,
+                        "duration_ms": target_log.duration_ms,
+                        "result": target_log.result,
+                        "reason": target_log.reason
+                    }
                     schedule_ws_broadcast({
                         "type": "feed_event",
-                        "data": {
-                            "id": new_feed.id,
-                            "timestamp": new_feed.timestamp_str,
-                            "source": new_feed.source,
-                            "duration_ms": new_feed.duration_ms,
-                            "result": new_feed.result,
-                            "reason": new_feed.reason
-                        }
+                        "data": log_entry
                     })
             except Exception as err:
                 logger.warning(f"Gagal mencatat event/feed: {err}")
@@ -359,9 +314,10 @@ def on_mqtt_message(client, userdata, msg):
             try:
                 payload = json.loads(payload_str)
                 reason_code = payload.get("reason", "unknown")
+                src = payload.get("source", "Jadwal Otomatis (ESP)")
                 reason_map = {
                     "low_level": "Level air di bawah batas aman (Float Switch)",
-                    "temperature_out_of_range": "Suhu air kolam di luar batas aman layak makan",
+                    "temperature_out_of_range": f"Suhu air kolam ({payload.get('temp', current_telemetry.temp)}°C) di luar batas aman layak makan",
                     "cooldown_active": "Jeda waktu minimal antar pakan belum terpenuhi"
                 }
                 reason_text = reason_map.get(reason_code, f"Pakan ditunda: {reason_code}")
@@ -369,16 +325,16 @@ def on_mqtt_message(client, userdata, msg):
                     new_skip = FeedLogModel(
                         device_id="feeder01",
                         timestamp_str=time.strftime("%d %b %Y %H:%M:%S"),
-                        source="Jadwal Otomatis (ESP)",
+                        source=src,
                         duration_ms=int(payload.get("duration_ms", 2000)),
                         result="skipped",
                         reason=reason_text
                     )
                     db_session.add(new_skip)
-                    
+
                     new_alert = AlertModel(
                         device_id="feeder01",
-                        ts=int(time.time() * 1000),
+                        ts=now_ms,
                         alert_type="interlock_" + reason_code,
                         message=reason_text,
                         acknowledged=False
@@ -386,16 +342,18 @@ def on_mqtt_message(client, userdata, msg):
                     db_session.add(new_alert)
                     db_session.commit()
                     db_session.refresh(new_skip)
+
+                    log_entry = {
+                        "id": new_skip.id,
+                        "timestamp": new_skip.timestamp_str,
+                        "source": new_skip.source,
+                        "duration_ms": new_skip.duration_ms,
+                        "result": new_skip.result,
+                        "reason": new_skip.reason
+                    }
                     schedule_ws_broadcast({
                         "type": "feed_event",
-                        "data": {
-                            "id": new_skip.id,
-                            "timestamp": new_skip.timestamp_str,
-                            "source": new_skip.source,
-                            "duration_ms": new_skip.duration_ms,
-                            "result": new_skip.result,
-                            "reason": new_skip.reason
-                        }
+                        "data": log_entry
                     })
             except Exception as err:
                 logger.warning(f"Gagal mencatat event/skip: {err}")
@@ -411,116 +369,63 @@ if MQTT_USERNAME and MQTT_PASSWORD:
     mqtt_client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
 
 # -------------------------------------------------------------
-# Background Periodic Telemetry & Simulation Task
+# Background Periodic Telemetry & Heartbeat Task
 # -------------------------------------------------------------
 async def periodic_telemetry_loop():
-    """Background task yang menyiarkan telemetri realtime via WebSocket, memantau status offline hardware, dan mencatat riwayat ke DB"""
-    tick = 0
+    """Background task yang memantau timeout perangkat & menyiarkan heartbeat WebSocket ke frontend"""
     while True:
         try:
-            tick += 1
             now_ms = int(time.time() * 1000)
-            source_mode = get_data_source()
 
-            # Watchdog hardware: jika MQTT aktif namun ESP8266 diam melebihi offline_after_s, tandai offline
-            if mqtt_connected and last_mqtt_telemetry_ms > 0:
-                if (now_ms - last_mqtt_telemetry_ms) > (current_thresholds.offline_after_s * 1000):
-                    if current_telemetry.esp_online:
-                        current_telemetry.esp_online = False
-                        logger.warning("Watchdog: ESP8266 tidak mengirim telemetri melebihi batas offline_after_s.")
-                        try:
-                            with SessionLocal() as db_session:
-                                dev = db_session.query(DeviceModel).filter_by(id="feeder01").first()
-                                if dev:
-                                    dev.is_online = False
-                                db_session.add(AlertModel(
-                                    device_id="feeder01",
-                                    ts=now_ms,
-                                    alert_type="offline",
-                                    message=f"Perangkat ESP8266 offline (> {current_thresholds.offline_after_s}s tanpa sinyal).",
-                                    acknowledged=False
-                                ))
-                                db_session.commit()
-                        except Exception as wd_err:
-                            logger.warning(f"Gagal mencatat alert offline watchdog: {wd_err}")
+            # Deteksi offline otomatis jika ESP tidak mengirim telemetri melebihi batas offline_after_s
+            if current_telemetry.esp_online and esp_last_seen_ms > 0:
+                timeout_ms = max(15, current_thresholds.offline_after_s) * 1000
+                if (now_ms - esp_last_seen_ms) > timeout_ms:
+                    current_telemetry.esp_online = False
+                    logger.warning("ESP8266 tidak mengirim telemetri melewati batas waktu; ditandai offline.")
 
-            # Simulasi mikro-fluktuasi hanya berjalan saat tidak ada broker MQTT maupun ingest HTTP langsung
-            if source_mode == "simulation_fallback":
-                delta = (hash(str(time.time())) % 20 - 10) * 0.015
-                new_temp = round(max(22.0, min(35.0, current_telemetry.temp + delta)), 1)
-                current_telemetry.temp = new_temp
-                current_telemetry.timestamp = now_ms
-
-                # Catat snapshot simulasi ke database setiap 10 siklus (~30 detik)
-                if tick % 10 == 0:
-                    try:
-                        with SessionLocal() as db_session:
-                            db_session.add(TelemetryLogModel(
-                                temp=current_telemetry.temp,
-                                level_ok=current_telemetry.level_ok,
-                                rssi=current_telemetry.rssi,
-                                timestamp=current_telemetry.timestamp
-                            ))
-                            db_session.commit()
-                    except Exception as log_err:
-                        logger.warning(f"Gagal mencatat riwayat telemetri berkala ke DB: {log_err}")
-
-            # Broadcast telemetri ke semua WebSocket dashboard yang aktif
+            # Broadcast status terkini ke semua WebSocket dashboard yang aktif
             await ws_manager.broadcast({
                 "type": "telemetry",
                 "data": current_telemetry.model_dump(),
                 "mqtt_connected": mqtt_connected,
-                "data_source": source_mode
+                "has_real_telemetry": has_real_telemetry
             })
         except Exception as e:
             logger.error(f"Error pada loop telemetri: {e}")
 
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(5.0)
 
 # -------------------------------------------------------------
 # FastAPI Lifespan Context Manager
 # -------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global main_event_loop, current_thresholds, last_feed_epoch_s
+    global main_event_loop, current_thresholds, has_real_telemetry
     main_event_loop = asyncio.get_running_loop()
 
-    # 0. Initialize SQLite / MySQL Database Tables & Restore Real State
+    # 0. Initialize SQLite / MySQL Database Tables
     try:
         init_db()
         with SessionLocal() as db_session:
-            saved_th = db_session.query(ThresholdModel).filter_by(id=1).first()
-            if saved_th:
+            t = db_session.query(ThresholdModel).filter_by(id=1).first()
+            if t:
                 current_thresholds = ThresholdsConfig(
-                    temp_min=saved_th.temp_min,
-                    temp_max=saved_th.temp_max,
-                    min_gap_min=saved_th.min_gap_min,
-                    default_duration_ms=saved_th.default_duration_ms,
-                    offline_after_s=saved_th.offline_after_s,
-                    camera_interval_s=saved_th.camera_interval_s
+                    temp_min=t.temp_min,
+                    temp_max=t.temp_max,
+                    min_gap_min=t.min_gap_min,
+                    default_duration_ms=t.default_duration_ms,
+                    offline_after_s=t.offline_after_s,
+                    camera_interval_s=t.camera_interval_s
                 )
-
-            latest_tel = db_session.query(TelemetryLogModel).order_by(TelemetryLogModel.timestamp.desc()).first()
-            if latest_tel:
-                current_telemetry.temp = float(latest_tel.temp)
-                current_telemetry.level_ok = bool(latest_tel.level_ok)
-                current_telemetry.rssi = int(latest_tel.rssi)
-                current_telemetry.timestamp = int(latest_tel.timestamp)
-
-            dev = db_session.query(DeviceModel).filter_by(id="feeder01").first()
-            if dev:
-                current_telemetry.esp_online = bool(dev.is_online)
-
-            latest_feed = db_session.query(FeedLogModel).filter_by(result="done").order_by(FeedLogModel.id.desc()).first()
-            if latest_feed and latest_feed.timestamp_str:
-                try:
-                    # Pulihkan epoch cooldown jika format waktu standar server (%d %b %Y %H:%M:%S)
-                    parsed_t = time.strptime(latest_feed.timestamp_str, "%d %b %Y %H:%M:%S")
-                    last_feed_epoch_s = time.mktime(parsed_t)
-                except ValueError:
-                    pass
-
-        logger.info("Database (SQLite/MySQL) berhasil diinisialisasi, state telemetri & thresholds dipulihkan.")
+            latest_telem = db_session.query(TelemetryLogModel).order_by(TelemetryLogModel.timestamp.desc()).first()
+            if latest_telem:
+                current_telemetry.temp = latest_telem.temp
+                current_telemetry.level_ok = latest_telem.level_ok
+                current_telemetry.rssi = latest_telem.rssi
+                current_telemetry.timestamp = latest_telem.timestamp
+                has_real_telemetry = True
+        logger.info("Database (SQLite/MySQL) berhasil diinisialisasi.")
     except Exception as e:
         logger.error(f"Gagal inisialisasi database: {e}")
 
@@ -530,7 +435,7 @@ async def lifespan(app: FastAPI):
         mqtt_client.loop_start()
         logger.info("Loop latar belakang MQTT dimulai.")
     except Exception as e:
-        logger.warning(f"Koneksi broker MQTT tidak dapat diinisiasi ({e}). Mode simulasi aktif.")
+        logger.warning(f"Koneksi broker MQTT tidak dapat diinisiasi ({e}).")
 
     # 2. Start WebSocket Telemetry Streamer
     telemetry_task = asyncio.create_task(periodic_telemetry_loop())
@@ -540,7 +445,6 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     telemetry_task.cancel()
-    main_event_loop = None
     try:
         mqtt_client.loop_stop()
         mqtt_client.disconnect()
@@ -558,11 +462,11 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS Middleware (mendukung Vite dev http://localhost:5173, preview http://localhost:4173, dan akses LAN)
+# CORS Middleware (mendukung Vite dev http://localhost:5173 dan preview http://localhost:4173)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -596,10 +500,8 @@ def get_health():
         "system": "SiPIO IoT Backend",
         "uptime_seconds": int(time.time() - start_time),
         "mqtt_connected": mqtt_connected,
-        "data_source": get_data_source(),
         "websocket_clients": len(ws_manager.active_connections),
         "database_type": os.getenv("DATABASE_URL", "sqlite:///./sipio.db").split("://")[0],
-        "hardware_profile": HARDWARE_PROFILE,
         "devices": {
             "feeder_esp8266": {
                 "online": current_telemetry.esp_online,
@@ -619,7 +521,6 @@ def get_device_status(db: Session = Depends(get_db)):
         "status": "online" if current_telemetry.esp_online else "offline",
         "device_id": "feeder01",
         "name": dev.name if dev else "SiPIO Feeder Kolam 1",
-        "data_source": get_data_source(),
         "esp_online": current_telemetry.esp_online,
         "cam_online": current_telemetry.cam_online,
         "rssi": current_telemetry.rssi,
@@ -675,27 +576,31 @@ def get_telemetry_history(
         TelemetryLogModel.timestamp >= seven_days_ago
     ).order_by(TelemetryLogModel.timestamp.asc()).all()
 
-    # 1. 1 Jam Terakhir (1h)
-    data_1h = []
+    # Helper sampling yang selalu mempertahankan titik terakhir agar grafik menampilkan data terbaru
+    def sample_logs(logs_list, max_points, time_fmt="%H:%M"):
+        if not logs_list:
+            return []
+        if len(logs_list) <= max_points:
+            selected = logs_list
+        else:
+            step = (len(logs_list) - 1) / (max_points - 1)
+            indices = sorted({round(i * step) for i in range(max_points)})
+            selected = [logs_list[i] for i in indices]
+        return [
+            {
+                "time": time.strftime(time_fmt, time.localtime(l.timestamp / 1000)),
+                "temp": round(l.temp, 1)
+            }
+            for l in selected
+        ]
+
+    # 1. 1 Jam Terakhir (1h) - tampilkan detail hingga 12 titik terbaru
     logs_1h = [l for l in all_logs if l.timestamp >= one_hour_ago]
-    step_1h = max(1, len(logs_1h) // 8) if len(logs_1h) > 8 else 1
-    for l in logs_1h[::step_1h]:
-        t_struct = time.localtime(l.timestamp / 1000)
-        data_1h.append({
-            "time": time.strftime("%H:%M", t_struct),
-            "temp": round(l.temp, 1)
-        })
+    data_1h = sample_logs(logs_1h, 12, "%H:%M")
 
     # 2. 24 Jam Terakhir (24h)
-    data_24h = []
     logs_24h = [l for l in all_logs if l.timestamp >= twenty_four_hours_ago]
-    step_24h = max(1, len(logs_24h) // 10) if len(logs_24h) > 10 else 1
-    for l in logs_24h[::step_24h]:
-        t_struct = time.localtime(l.timestamp / 1000)
-        data_24h.append({
-            "time": time.strftime("%H:%M", t_struct),
-            "temp": round(l.temp, 1)
-        })
+    data_24h = sample_logs(logs_24h, 12, "%H:%M")
 
     # 3. 7 Hari Terakhir (7d)
     data_7d = []
@@ -717,27 +622,6 @@ def get_telemetry_history(
             "temp": avg_t
         })
 
-    # Fallback jika data masih sedikit
-    if len(data_1h) == 0:
-        for m in [50, 40, 30, 20, 10, 0]:
-            ts = now_ms - (m * 60 * 1000)
-            data_1h.append({
-                "time": time.strftime("%H:%M", time.localtime(ts / 1000)),
-                "temp": round(current_telemetry.temp + (m % 3 * 0.1 - 0.1), 1)
-            })
-    if len(data_24h) == 0:
-        for h in [21, 18, 15, 12, 9, 6, 3, 0]:
-            ts = now_ms - (h * 3600 * 1000)
-            data_24h.append({
-                "time": time.strftime("%H:00", time.localtime(ts / 1000)),
-                "temp": round(26.0 + ((h * 7) % 5) * 0.8, 1)
-            })
-    if len(data_7d) == 0:
-        days_id = ["Kamis", "Jumat", "Sabtu", "Minggu", "Senin", "Selasa", "Rabu"]
-        temps = [27.8, 28.2, 28.9, 29.4, 28.6, 28.0, 28.4]
-        for d, tp in zip(days_id, temps):
-            data_7d.append({"time": d, "temp": tp})
-
     response_payload = {
         "1h": data_1h,
         "24h": data_24h,
@@ -747,160 +631,6 @@ def get_telemetry_history(
     if range and range in response_payload:
         return response_payload[range]
     return response_payload
-
-@app.post("/api/telemetry/ingest")
-async def ingest_telemetry(req: TelemetryIngestRequest, db: Session = Depends(get_db)):
-    """Menerima data telemetri langsung via HTTP (fallback / uji komponen hardware) dan menyiarkan realtime via WebSocket."""
-    global last_http_ingest_ms
-    now_ms = int(time.time() * 1000)
-    current_telemetry.temp = round(float(req.temp), 2)
-    current_telemetry.level_ok = bool(req.level_ok)
-    current_telemetry.rssi = int(req.rssi)
-    current_telemetry.esp_online = True
-    current_telemetry.timestamp = now_ms
-    last_http_ingest_ms = now_ms
-
-    db.add(TelemetryLogModel(
-        device_id=req.device_id,
-        temp=current_telemetry.temp,
-        level_ok=current_telemetry.level_ok,
-        rssi=current_telemetry.rssi,
-        timestamp=now_ms
-    ))
-    dev = db.query(DeviceModel).filter_by(id=req.device_id).first()
-    if dev:
-        dev.is_online = True
-        dev.last_seen = now_ms
-    db.commit()
-
-    evaluate_and_record_alerts(db, current_telemetry.temp, current_telemetry.level_ok, req.device_id)
-
-    source_mode = get_data_source()
-    await ws_manager.broadcast({
-        "type": "telemetry",
-        "data": current_telemetry.model_dump(),
-        "mqtt_connected": mqtt_connected,
-        "data_source": source_mode
-    })
-
-    return {
-        "success": True,
-        "data_source": source_mode,
-        "telemetry": current_telemetry.model_dump()
-    }
-
-@app.get("/api/telemetry/analysis")
-def get_telemetry_analysis(db: Session = Depends(get_db)):
-    """Analisis awal kondisi kolam, kepatuhan pakan, dan kesehatan hardware berbasis data nyata dari database."""
-    now_s = time.time()
-    now_ms = int(now_s * 1000)
-    twenty_four_hours_ago = now_ms - (24 * 3600 * 1000)
-
-    logs_24h = db.query(TelemetryLogModel).filter(
-        TelemetryLogModel.timestamp >= twenty_four_hours_ago
-    ).order_by(TelemetryLogModel.timestamp.asc()).all()
-
-    temps = [float(l.temp) for l in logs_24h] if logs_24h else [float(current_telemetry.temp)]
-    avg_temp = round(sum(temps) / len(temps), 2)
-    min_temp = round(min(temps), 1)
-    max_temp = round(max(temps), 1)
-    variance = sum((t - avg_temp) ** 2 for t in temps) / len(temps)
-    std_dev = round(math.sqrt(variance), 2)
-
-    in_range_count = sum(1 for t in temps if current_thresholds.temp_min <= t <= current_thresholds.temp_max)
-    in_range_pct = round((in_range_count / len(temps)) * 100, 1)
-
-    # Hitung tren suhu (5 sampel terbaru vs rata-rata sebelumnya)
-    if len(temps) >= 6:
-        recent_avg = sum(temps[-5:]) / 5
-        older_avg = sum(temps[:-5]) / len(temps[:-5])
-        diff = recent_avg - older_avg
-        temp_trend = "naik" if diff >= 0.3 else "turun" if diff <= -0.3 else "stabil"
-    else:
-        temp_trend = "stabil"
-
-    if current_telemetry.temp < current_thresholds.temp_min:
-        temp_status = "cold"
-    elif current_telemetry.temp > current_thresholds.temp_max:
-        temp_status = "hot"
-    else:
-        temp_status = "ideal"
-
-    # Analisis pakan dari FeedLogModel & ScheduleModel
-    recent_feeds = db.query(FeedLogModel).order_by(FeedLogModel.id.desc()).limit(50).all()
-    done_count = sum(1 for f in recent_feeds if f.result == "done")
-    skipped_count = sum(1 for f in recent_feeds if f.result == "skipped")
-    total_feed_attempts = done_count + skipped_count
-    success_rate_pct = round((done_count / total_feed_attempts) * 100, 1) if total_feed_attempts > 0 else 100.0
-    estimated_grams_total = sum(round((f.duration_ms or 2000) / 400) for f in recent_feeds if f.result == "done")
-    active_schedules = db.query(ScheduleModel).filter_by(enabled=True).count()
-
-    min_gap_sec = current_thresholds.min_gap_min * 60
-    cooldown_remaining_s = max(0, int(min_gap_sec - (now_s - last_feed_epoch_s))) if last_feed_epoch_s > 0 else 0
-
-    # Analisis hardware & alert
-    rssi = current_telemetry.rssi
-    wifi_quality = "Sangat Kuat" if rssi >= -55 else "Baik" if rssi >= -70 else "Sedang" if rssi >= -80 else "Lemah"
-    unacked_alerts = db.query(AlertModel).filter_by(acknowledged=False).count()
-
-    kolam_img = FRONTEND_CAMERA_DIR / "pond_latest.jpg"
-    latest_snapshot_age_s = int(now_s - os.path.getmtime(kolam_img)) if kolam_img.exists() else None
-
-    recommendations = []
-    if not current_telemetry.level_ok:
-        recommendations.append("Level air kolam terdeteksi rendah. Periksa sumber air sebelum pemberian pakan dilanjutkan.")
-    if temp_status == "cold":
-        recommendations.append(f"Suhu air ({current_telemetry.temp:.1f}°C) di bawah batas ideal ({current_thresholds.temp_min:.1f}°C). Kurangi porsi pakan.")
-    elif temp_status == "hot":
-        recommendations.append(f"Suhu air ({current_telemetry.temp:.1f}°C) di atas batas ideal ({current_thresholds.temp_max:.1f}°C). Tingkatkan aerasi kolam.")
-    if std_dev >= 1.5:
-        recommendations.append(f"Fluktuasi suhu 24 jam cukup tinggi (simpangan baku {std_dev}°C). Pantau paparan matahari langsung.")
-    if rssi < -80:
-        recommendations.append(f"Sinyal WiFi ESP8266 lemah ({rssi} dBm). Pertimbangkan mendekatkan router atau repeater.")
-    if not current_telemetry.esp_online:
-        recommendations.append("Perangkat ESP8266 sedang offline. Periksa catu daya 5V atau koneksi WiFi 'SIPIO'.")
-    if not recommendations:
-        recommendations.append("Seluruh parameter sensor kolam, suplai pakan, dan koneksi hardware berada pada kondisi optimal.")
-
-    return {
-        "generated_at_ms": now_ms,
-        "data_source": get_data_source(),
-        "hardware_baseline": {
-            "wifi_ssid": HARDWARE_PROFILE["wifi_ssid"],
-            "mqtt_broker_ip": HARDWARE_PROFILE["server_host"],
-            "telemetry_interval_ms": HARDWARE_PROFILE["esp8266_feeder"]["telemetry_interval_ms"]
-        },
-        "temperature_analysis": {
-            "current_temp": current_telemetry.temp,
-            "ideal_range": [current_thresholds.temp_min, current_thresholds.temp_max],
-            "status": temp_status,
-            "trend": temp_trend,
-            "min_24h": min_temp,
-            "max_24h": max_temp,
-            "avg_24h": avg_temp,
-            "stability_std_dev": std_dev,
-            "in_range_pct": in_range_pct,
-            "sample_count_24h": len(temps)
-        },
-        "feeding_analysis": {
-            "total_done": done_count,
-            "total_skipped": skipped_count,
-            "success_rate_pct": success_rate_pct,
-            "estimated_grams_logged": estimated_grams_total,
-            "active_schedules": active_schedules,
-            "cooldown_remaining_s": cooldown_remaining_s
-        },
-        "hardware_analysis": {
-            "mqtt_connected": mqtt_connected,
-            "esp_online": current_telemetry.esp_online,
-            "cam_online": current_telemetry.cam_online,
-            "rssi": rssi,
-            "wifi_quality": wifi_quality,
-            "unacknowledged_alerts": unacked_alerts,
-            "latest_snapshot_age_s": latest_snapshot_age_s
-        },
-        "recommendations": recommendations
-    }
 
 @app.post("/api/feed")
 async def trigger_feeding(req: FeedRequest, db: Session = Depends(get_db)):
@@ -951,7 +681,7 @@ async def trigger_feeding(req: FeedRequest, db: Session = Depends(get_db)):
             source=req.source,
             duration_ms=req.duration_ms,
             result="skipped",
-            reason=f"Ditolak: Jeda {current_thresholds.min_gap_min} menit antar pakan belum terpenuhi ({rem_min}m {rem_s}s tersisa)"
+            reason=f"Ditolak: Jeda 30 menit antar pakan belum terpenuhi ({rem_min}m {rem_s}s tersisa)"
         )
         db.add(skipped_log)
         db.commit()
@@ -1057,9 +787,8 @@ async def upload_camera_image(
     Menyimpan foto terbaru, mencatat ke tabel camera_snapshots (PRD B-10 & 13.1), dan broadcast WebSocket.
     """
     allowed_exts = (".jpg", ".jpeg", ".png")
-    safe_filename = (file.filename or "").lower()
     is_valid_type = (file.content_type in ["image/jpeg", "image/jpg", "image/png"]) or any(
-        safe_filename.endswith(ext) for ext in allowed_exts
+        file.filename.lower().endswith(ext) for ext in allowed_exts
     )
     if not is_valid_type:
         raise HTTPException(
@@ -1070,16 +799,11 @@ async def upload_camera_image(
     area_clean = "hopper" if "hopper" in area.lower() else "kolam"
     target_filename = "hopper_latest.jpg" if area_clean == "hopper" else "pond_latest.jpg"
 
-    contents = await file.read(MAX_CAMERA_UPLOAD_BYTES + 1)
+    contents = await file.read()
     if len(contents) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File foto kosong (0 bytes)."
-        )
-    if len(contents) > MAX_CAMERA_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
-            detail="Ukuran file foto melebihi batas maksimal 5 MB."
         )
 
     # Simpan ke frontend/public/camera/
@@ -1238,21 +962,21 @@ async def create_schedule(item: ScheduleCreate, db: Session = Depends(get_db)):
     )
 
 @app.put("/api/schedules/{schedule_id}")
-async def update_schedule(schedule_id: int, updated: ScheduleUpdate, db: Session = Depends(get_db)):
+async def update_schedule(schedule_id: int, updated: dict, db: Session = Depends(get_db)):
     sched = db.query(ScheduleModel).filter_by(id=schedule_id).first()
     if not sched:
         raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan")
 
-    if updated.time is not None:
-        sched.time = updated.time
-    if updated.duration_ms is not None:
-        sched.duration_ms = updated.duration_ms
-    if updated.days is not None:
-        sched.days = updated.days
-    if updated.enabled is not None:
-        sched.enabled = updated.enabled
-    if updated.synced is not None:
-        sched.synced = updated.synced
+    if "time" in updated:
+        sched.time = updated["time"]
+    if "duration_ms" in updated:
+        sched.duration_ms = int(updated["duration_ms"])
+    if "days" in updated:
+        sched.days = updated["days"]
+    if "enabled" in updated:
+        sched.enabled = bool(updated["enabled"])
+    if "synced" in updated:
+        sched.synced = bool(updated["synced"])
 
     db.commit()
 
@@ -1309,12 +1033,6 @@ def get_thresholds(db: Session = Depends(get_db)):
 @app.put("/api/thresholds")
 async def update_thresholds(cfg: ThresholdsConfig, db: Session = Depends(get_db)):
     global current_thresholds
-    if cfg.temp_min >= cfg.temp_max:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Suhu minimum harus lebih kecil dari suhu maksimum."
-        )
-
     t = db.query(ThresholdModel).filter_by(id=1).first()
     if not t:
         t = ThresholdModel(id=1)
@@ -1328,10 +1046,16 @@ async def update_thresholds(cfg: ThresholdsConfig, db: Session = Depends(get_db)
     t.camera_interval_s = cfg.camera_interval_s
     db.commit()
 
-    # Sinkronkan state in-memory dan kirim ke ESP8266 via MQTT
     current_thresholds = cfg
+
     if mqtt_connected:
-        mqtt_client.publish(TOPIC_THRESHOLDS, json.dumps(cfg.model_dump()), retain=True)
+        mqtt_payload = json.dumps({
+            "temp_min": cfg.temp_min,
+            "temp_max": cfg.temp_max,
+            "min_gap_min": cfg.min_gap_min
+        })
+        mqtt_client.publish(TOPIC_THRESHOLDS, mqtt_payload, retain=True)
+        logger.info(f"Published updated thresholds to MQTT: {mqtt_payload}")
 
     await ws_manager.broadcast({
         "type": "thresholds_updated",
@@ -1391,7 +1115,6 @@ def acknowledge_alert(alert_id: int, db: Session = Depends(get_db)):
 @app.websocket("/ws")
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry_endpoint(websocket: WebSocket):
-    global last_feed_epoch_s
     await ws_manager.connect(websocket)
     try:
         while True:
@@ -1404,89 +1127,43 @@ async def websocket_telemetry_endpoint(websocket: WebSocket):
                 if action == "ping":
                     await websocket.send_json({"type": "pong", "time": time.time()})
                 elif action == "feed":
-                    try:
-                        duration = max(500, min(5000, int(msg.get("duration_ms", 2000))))
-                    except (TypeError, ValueError):
-                        duration = 2000
-                    bypass_cooldown = bool(msg.get("bypass_cooldown", False))
-                    source_str = str(msg.get("source", "Manual (WebSocket PWA)"))[:50]
-
-                    # Proteksi 1: Level air
-                    if not current_telemetry.level_ok:
+                    duration = int(msg.get("duration_ms", 2000))
+                    if current_telemetry.level_ok:
+                        if mqtt_connected:
+                            mqtt_payload = json.dumps({
+                                "action": "feed",
+                                "duration_ms": duration,
+                                "timestamp": int(time.time() * 1000)
+                            })
+                            mqtt_client.publish(TOPIC_FEED_CMD, mqtt_payload, qos=1)
                         with SessionLocal() as db_session:
-                            skipped_log = FeedLogModel(
+                            done_log = FeedLogModel(
                                 timestamp_str=time.strftime("%d %b %Y %H:%M:%S"),
-                                source=source_str,
+                                source="Manual (WebSocket PWA)",
                                 duration_ms=duration,
-                                result="skipped",
-                                reason="Gagal: Level air kolam terdeteksi di bawah batas aman (Float Switch GPIO14)"
+                                result="done",
+                                reason=f"Selesai: Servo berputar {duration}ms via WS"
                             )
-                            db_session.add(skipped_log)
+                            db_session.add(done_log)
                             db_session.commit()
-                            db_session.refresh(skipped_log)
+                            db_session.refresh(done_log)
                             log_entry = {
-                                "id": skipped_log.id,
-                                "timestamp": skipped_log.timestamp_str,
-                                "source": skipped_log.source,
-                                "duration_ms": skipped_log.duration_ms,
-                                "result": skipped_log.result,
-                                "reason": skipped_log.reason
+                                "id": done_log.id,
+                                "timestamp": done_log.timestamp_str,
+                                "source": done_log.source,
+                                "duration_ms": done_log.duration_ms,
+                                "result": done_log.result,
+                                "reason": done_log.reason
                             }
-                        await ws_manager.broadcast({"type": "feed_event", "data": log_entry})
+                        await ws_manager.broadcast({
+                            "type": "feed_event",
+                            "data": log_entry
+                        })
+                    else:
                         await websocket.send_json({
                             "type": "error",
                             "message": "Level air kolam terlalu rendah. Pakan dibatalkan."
                         })
-                        continue
-
-                    # Proteksi 2: Jeda minimal antar pakan
-                    min_gap_sec = current_thresholds.min_gap_min * 60
-                    time_since_last = time.time() - last_feed_epoch_s
-                    if last_feed_epoch_s > 0 and time_since_last < min_gap_sec and not bypass_cooldown:
-                        rem_sec = int(min_gap_sec - time_since_last)
-                        rem_min = rem_sec // 60
-                        rem_s = rem_sec % 60
-                        await websocket.send_json({
-                            "type": "error",
-                            "message": f"Pemberian pakan ditolak: Jeda pengaman masih aktif ({rem_min}m {rem_s}s tersisa)."
-                        })
-                        continue
-
-                    # Kirim perintah putar servo ke MQTT jika terhubung
-                    payload = json.dumps({
-                        "action": "feed",
-                        "duration_ms": duration,
-                        "timestamp": int(time.time() * 1000)
-                    })
-                    if mqtt_connected:
-                        mqtt_client.publish(TOPIC_FEED_CMD, payload, qos=1)
-                        logger.info(f"Published WS feed command to MQTT: {payload}")
-
-                    with SessionLocal() as db_session:
-                        done_log = FeedLogModel(
-                            timestamp_str=time.strftime("%d %b %Y %H:%M:%S"),
-                            source=source_str,
-                            duration_ms=duration,
-                            result="done",
-                            reason=f"Selesai: Servo berputar {duration}ms via WS"
-                        )
-                        db_session.add(done_log)
-                        db_session.commit()
-                        db_session.refresh(done_log)
-                        last_feed_epoch_s = time.time()
-                        log_entry = {
-                            "id": done_log.id,
-                            "timestamp": done_log.timestamp_str,
-                            "source": done_log.source,
-                            "duration_ms": done_log.duration_ms,
-                            "result": done_log.result,
-                            "reason": done_log.reason
-                        }
-
-                    await ws_manager.broadcast({
-                        "type": "feed_event",
-                        "data": log_entry
-                    })
             except json.JSONDecodeError:
                 pass
     except WebSocketDisconnect:

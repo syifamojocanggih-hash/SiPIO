@@ -55,6 +55,7 @@ int totalSchedules = 0;
 // -------------------------------------------------------------
 unsigned long lastTelemetryMillis = 0;
 unsigned long lastMqttRetryMillis = 0;
+unsigned long lastWifiRetryMillis = 0;
 int lastFeedMinute = -1;
 float lastTemperature = 28.0;
 bool lastLevelOk = true;
@@ -150,6 +151,29 @@ void loop() {
     } else {
       mqttClient.loop();
     }
+  } else {
+    // Auto-reconnect WiFi setiap 15 detik jika terputus
+    unsigned long currentMillis = millis();
+    if (currentMillis - lastWifiRetryMillis > 15000) {
+      lastWifiRetryMillis = currentMillis;
+      Serial.println(F("[WiFi] Terputus. Mencoba menghubungkan kembali..."));
+      WiFi.disconnect();
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+      
+      // Tunggu singkat (3 detik) agar tidak memblokir loop terlalu lama
+      int retries = 0;
+      while (WiFi.status() != WL_CONNECTED && retries < 6) {
+        delay(500);
+        retries++;
+      }
+      
+      if (WiFi.status() == WL_CONNECTED) {
+        Serial.printf("[WiFi] Berhasil terhubung kembali! IP: %s | RSSI: %d dBm\n",
+                      WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      } else {
+        Serial.println(F("[WiFi] Masih gagal. Akan dicoba lagi dalam 15 detik."));
+      }
+    }
   }
 
   // 2. Publikasi Telemetri Periodik
@@ -171,6 +195,8 @@ void loop() {
 void setupWiFi() {
   Serial.printf("[WiFi] Menghubungkan ke SSID: %s ", WIFI_SSID);
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.persistent(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   int attempts = 0;

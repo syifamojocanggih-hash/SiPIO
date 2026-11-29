@@ -110,12 +110,12 @@ export default function App() {
 
   // Hardware Statuses (PRD Section 10 & 11)
   const [espStatus, setEspStatus] = useState({
-    online: true,
-    rssi: -61
+    online: false,
+    rssi: 0
   })
 
   const [camStatus, setCamStatus] = useState({
-    online: true
+    online: false
   })
 
   // Telemetry (PRD Section 11 & 13)
@@ -245,7 +245,7 @@ export default function App() {
   const [cameraUpdate, setCameraUpdate] = useState(null)
 
   // Real-time FastAPI WebSocket & MQTT Bridge Connection
-  const handleTelemetryUpdate = useCallback((newTelem) => {
+  const handleTelemetryUpdate = useCallback((newTelem, isRealTelemetry = false) => {
     setTelemetry((prev) => ({
       ...prev,
       ...newTelem
@@ -255,6 +255,30 @@ export default function App() {
     }
     if (newTelem.cam_online !== undefined) {
       setCamStatus({ online: newTelem.cam_online })
+    }
+
+    // Perbarui grafik tren suhu secara real-time saat menerima pembacaan sensor nyata
+    if (isRealTelemetry && typeof newTelem.temp === 'number' && newTelem.temp > 0) {
+      const ts = newTelem.timestamp || Date.now()
+      const d = new Date(ts)
+      const timeLabel = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+      const roundedTemp = Math.round(newTelem.temp * 10) / 10
+
+      setTempHistory((prev) => {
+        const appendLivePoint = (arr, maxLen = 12) => {
+          const list = Array.isArray(arr) ? [...arr] : []
+          if (list.length > 0 && list[list.length - 1].time === timeLabel) {
+            list[list.length - 1] = { time: timeLabel, temp: roundedTemp }
+            return list
+          }
+          return [...list, { time: timeLabel, temp: roundedTemp }].slice(-maxLen)
+        }
+        return {
+          ...prev,
+          '1h': appendLivePoint(prev?.['1h'], 12),
+          '24h': appendLivePoint(prev?.['24h'], 12)
+        }
+      })
     }
   }, [])
 
@@ -576,20 +600,45 @@ export default function App() {
     }
   }, [iotConnection.backendOnline, pwaState])
 
-  // Sinkronisasi data awal dari database MySQL / FastAPI backend saat terhubung
+  // Sinkronisasi data awal & berkala dari database FastAPI backend saat terhubung
   useEffect(() => {
     if (!iotConnection.backendOnline) return
 
-    // 1. Ambil riwayat tren suhu air dari database
-    api.getTelemetryHistory().then((hist) => {
-      if (hist && (hist['1h'] || hist['24h'] || hist['7d'])) {
-        setTempHistory(hist)
+    // 0. Ambil status perangkat & telemetri terkini
+    api.getDeviceStatus().then((st) => {
+      if (st) {
+        setTelemetry((prev) => ({
+          ...prev,
+          temp: st.temp ?? prev.temp,
+          level_ok: st.level_ok ?? prev.level_ok,
+          rssi: st.rssi ?? prev.rssi,
+          esp_online: Boolean(st.esp_online),
+          cam_online: Boolean(st.cam_online),
+          timestamp: st.timestamp || prev.timestamp
+        }))
+        setEspStatus({ online: Boolean(st.esp_online), rssi: st.rssi ?? 0 })
+        setCamStatus({ online: Boolean(st.cam_online) })
       }
     }).catch(() => {})
 
-    // 2. Ambil jadwal pakan aktif
+    // 1. Ambil riwayat tren suhu air nyata dari database (hapus fallback dummy jika terhubung)
+    const fetchHistory = () => {
+      api.getTelemetryHistory().then((hist) => {
+        if (hist && (Array.isArray(hist['1h']) || Array.isArray(hist['24h']) || Array.isArray(hist['7d']))) {
+          setTempHistory({
+            '1h': hist['1h'] || [],
+            '24h': hist['24h'] || [],
+            '7d': hist['7d'] || []
+          })
+        }
+      }).catch(() => {})
+    }
+    fetchHistory()
+    const historyTimer = setInterval(fetchHistory, 60000)
+
+    // 2. Ambil jadwal pakan aktif dari DB
     api.getSchedules().then((scheds) => {
-      if (Array.isArray(scheds) && scheds.length > 0) {
+      if (Array.isArray(scheds)) {
         const sorted = sortSchedulesByTime(scheds)
         setSchedules(sorted)
         try {
@@ -598,10 +647,13 @@ export default function App() {
       }
     }).catch(() => {})
 
-    // 3. Ambil log riwayat pakan
+    // 3. Ambil log riwayat pakan nyata dari DB (termasuk array kosong agar dummy lama terhapus)
     api.getLogs().then((logs) => {
-      if (Array.isArray(logs) && logs.length > 0) {
+      if (Array.isArray(logs)) {
         setFeedLogs(logs)
+        try {
+          localStorage.setItem('sipio_feed_logs', JSON.stringify(logs))
+        } catch {}
         const lastSuccess = logs.find((l) => l.result === 'done')
         if (lastSuccess) {
           const parsed = parseFeedLogTimestamp(lastSuccess.timestamp)
@@ -618,6 +670,8 @@ export default function App() {
         setThresholds(th)
       }
     }).catch(() => {})
+
+    return () => clearInterval(historyTimer)
   }, [iotConnection.backendOnline])
 
   // Last feed info: dihitung secara presisi dari entri log pakan terbaru (feedLogs)

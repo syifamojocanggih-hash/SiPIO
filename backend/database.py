@@ -179,7 +179,7 @@ def init_db():
                 id="feeder01",
                 name="SiPIO Feeder Kolam 1",
                 device_type="esp8266_feeder",
-                is_online=True
+                is_online=False
             )
             db.add(default_device)
             db.commit()
@@ -199,68 +199,13 @@ def init_db():
             db.add(default_thresh)
             db.commit()
 
-        # 2. Seed Jadwal Awal jika belum ada
+        # 2. Seed Jadwal Awal jika belum ada (sinkron dengan default LittleFS ESP8266)
         if db.query(ScheduleModel).count() == 0:
             schedules = [
                 ScheduleModel(id=1, time="07:00", duration_ms=2000, days="Setiap Hari", enabled=True, synced=True),
                 ScheduleModel(id=2, time="16:30", duration_ms=2000, days="Setiap Hari", enabled=True, synced=True)
             ]
             db.add_all(schedules)
-            db.commit()
-
-        # 3. Seed Feed Logs Awal jika belum ada
-        if db.query(FeedLogModel).count() == 0:
-            logs = [
-                FeedLogModel(
-                    id=101,
-                    timestamp_str="14 Okt 2026 07:00:02",
-                    source="Jadwal Otomatis (ESP)",
-                    duration_ms=2000,
-                    result="done",
-                    reason="Selesai tepat waktu (deviasi < 30s)"
-                ),
-                FeedLogModel(
-                    id=102,
-                    timestamp_str="14 Okt 2026 12:15:10",
-                    source="Manual (Dashboard)",
-                    duration_ms=2000,
-                    result="done",
-                    reason="Diberikan manual via tombol pakan cepat"
-                )
-            ]
-            db.add_all(logs)
-            db.commit()
-
-        # 4. Seed Telemetry Logs Awal jika belum ada (untuk grafik tren suhu)
-        if db.query(TelemetryLogModel).count() == 0:
-            now_ms = int(time.time() * 1000)
-            telemetry_entries = []
-            
-            # 7 hari terakhir (1 data per hari)
-            past_temps_7d = [27.8, 28.2, 28.9, 29.4, 28.6, 28.0, 28.4]
-            for day_offset, temp_val in enumerate(past_temps_7d):
-                t_stamp = now_ms - ((7 - day_offset) * 86400 * 1000)
-                telemetry_entries.append(
-                    TelemetryLogModel(temp=temp_val, level_ok=True, rssi=-63, timestamp=t_stamp)
-                )
-
-            # 24 jam terakhir (setiap 3 jam)
-            past_temps_24h = [26.2, 25.8, 26.5, 27.9, 30.4, 29.8, 28.7, 28.1]
-            for hour_offset, temp_val in enumerate(past_temps_24h):
-                t_stamp = now_ms - ((8 - hour_offset) * 3 * 3600 * 1000)
-                telemetry_entries.append(
-                    TelemetryLogModel(temp=temp_val, level_ok=True, rssi=-61, timestamp=t_stamp)
-                )
-
-            # 1 jam terakhir (setiap 10 menit)
-            past_temps_1h = [28.3, 28.4, 28.5, 28.4, 28.3, 28.4]
-            for min_offset, temp_val in enumerate(past_temps_1h):
-                t_stamp = now_ms - ((6 - min_offset) * 10 * 60 * 1000)
-                telemetry_entries.append(
-                    TelemetryLogModel(temp=temp_val, level_ok=True, rssi=-60, timestamp=t_stamp)
-                )
-
-            db.add_all(telemetry_entries)
             db.commit()
     finally:
         db.close()

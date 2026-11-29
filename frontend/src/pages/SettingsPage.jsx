@@ -14,6 +14,7 @@ import {
   LogOut,
   User
 } from 'lucide-react'
+import { WS_URL } from '../services/api'
 
 export function SettingsPage({
   thresholds,
@@ -367,11 +368,13 @@ export function SettingsPage({
           <div className="settings-hw-list">
             <div className="hw-row">
               <div className="hw-info">
-                <strong>FastAPI WebSocket Backend</strong>
-                <span>ws://localhost:8000/ws</span>
+                <strong>FastAPI WebSocket &amp; MQTT Bridge</strong>
+                <span>{WS_URL}</span>
               </div>
               <span className={`status-tag ${backendConnection?.isConnected ? 'success' : 'warning'}`}>
-                {backendConnection?.isConnected ? 'Terhubung Live' : 'Mode Simulasi Browser'}
+                {backendConnection?.isConnected
+                  ? (backendConnection?.mqttConnected ? 'Live (MQTT Aktif)' : 'Terhubung Live')
+                  : 'Mode Simulasi Browser'}
               </span>
             </div>
 

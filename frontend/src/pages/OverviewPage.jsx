@@ -392,9 +392,18 @@ export function OverviewPage({
         </div>
 
         <div className="hub-topbar-right">
-          <div className="hub-live-pill" title={backendConnection?.isConnected ? 'Terhubung ke FastAPI WebSocket' : 'Mode simulasi browser lokal'}>
+          <div
+            className="hub-live-pill"
+            title={backendConnection?.isConnected
+              ? (backendConnection?.mqttConnected ? 'Terhubung ke FastAPI WebSocket & Broker MQTT' : 'Terhubung ke FastAPI WebSocket (Menunggu Broker MQTT)')
+              : 'Mode simulasi browser lokal'}
+          >
             <span className="pulse-indicator" />
-            <span>{backendConnection?.isConnected ? 'FastAPI Live' : 'Mode Simulasi'}</span>
+            <span>
+              {backendConnection?.isConnected
+                ? (backendConnection?.mqttConnected ? 'MQTT Live' : 'FastAPI Live')
+                : 'Mode Simulasi'}
+            </span>
           </div>
 
           <button

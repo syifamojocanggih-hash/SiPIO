@@ -11,6 +11,7 @@ export function useIoTConnection({
   const [isConnected, setIsConnected] = useState(false)
   const [backendOnline, setBackendOnline] = useState(false)
   const [mqttConnected, setMqttConnected] = useState(false)
+  const [hasRealTelemetry, setHasRealTelemetry] = useState(false)
   const [isReconnecting, setIsReconnecting] = useState(false)
   
   const wsRef = useRef(null)
@@ -64,8 +65,13 @@ export function useIoTConnection({
             if (msg.mqtt_connected !== undefined) {
               setMqttConnected(msg.mqtt_connected)
             }
+            if (msg.has_real_telemetry !== undefined) {
+              setHasRealTelemetry(Boolean(msg.has_real_telemetry))
+            } else if (msg.data.esp_online) {
+              setHasRealTelemetry(true)
+            }
             if (onTelemetryUpdate) {
-              onTelemetryUpdate(msg.data)
+              onTelemetryUpdate(msg.data, Boolean(msg.has_real_telemetry || msg.data.esp_online))
             }
           } else if (msg.type === 'feed_event' && msg.data) {
             if (onFeedEvent) {
@@ -153,6 +159,7 @@ export function useIoTConnection({
     isConnected,
     backendOnline,
     mqttConnected,
+    hasRealTelemetry,
     isReconnecting,
     triggerRemoteFeed,
     reconnect: connectWebSocket
