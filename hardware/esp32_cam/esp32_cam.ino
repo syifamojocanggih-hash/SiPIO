@@ -11,6 +11,8 @@
  */
 
 #include "esp_camera.h"
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 #include <WiFi.h>
 #include <WiFiClient.h>
 
@@ -25,6 +27,7 @@
 // Variabel Timer & State
 // -------------------------------------------------------------
 unsigned long lastCaptureMillis = 0;
+unsigned long lastWifiRetryMillis = 0;
 bool isCameraInitialized = false;
 
 // -------------------------------------------------------------
@@ -38,8 +41,11 @@ bool captureAndUploadPhoto();
 // SETUP
 // =============================================================
 void setup() {
+  // Matikan brownout detector agar ESP32-CAM tidak reboot berulang saat kamera + WiFi menarik arus besar
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+
   Serial.begin(115200);
-  delay(500);
+  delay(1000);
   Serial.println();
   Serial.println(F("=========================================="));
   Serial.println(F("   SiPIO - ESP32-CAM Camera Node Memulai  "));
@@ -73,14 +79,18 @@ void setup() {
 // MAIN LOOP
 // =============================================================
 void loop() {
-  // Pastikan koneksi WiFi tetap aktif
+  unsigned long currentMillis = millis();
+
+  // Pastikan koneksi WiFi tetap aktif (coba ulang tiap 10 detik agar tidak spam driver WiFi)
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println(F("[WiFi] Terputus. Menghubungkan ulang..."));
-    setupWiFi();
+    if (currentMillis - lastWifiRetryMillis >= 10000UL) {
+      lastWifiRetryMillis = currentMillis;
+      Serial.println(F("[WiFi] Terputus. Menghubungkan ulang..."));
+      setupWiFi();
+    }
   }
 
   // Pengambilan dan pengunggahan foto snapshot secara periodik
-  unsigned long currentMillis = millis();
   unsigned long intervalMs = (unsigned long)CAPTURE_INTERVAL_SEC * 1000UL;
 
   if (currentMillis - lastCaptureMillis >= intervalMs) {
@@ -99,7 +109,7 @@ void loop() {
 // Inisialisasi Sensor Kamera OV2640 & Konfigurasi PSRAM
 // -------------------------------------------------------------
 bool initCamera() {
-  camera_config_t config;
+  camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer   = LEDC_TIMER_0;
   config.pin_d0       = Y2_GPIO_NUM;
@@ -127,12 +137,14 @@ bool initCamera() {
     config.frame_size   = FRAMESIZE_VGA;  // 640 x 480 (Optimal untuk bandwidth & kejelasan pelet)
     config.jpeg_quality = 12;             // Nilai 10-14: Kualitas tinggi, kompresi rendah
     config.fb_count     = 2;
+    config.fb_location  = CAMERA_FB_IN_PSRAM;
     config.grab_mode    = CAMERA_GRAB_LATEST;
   } else {
-    Serial.println(F("[PSRAM] Peringatan: PSRAM tidak terdeteksi. Menggunakan resolusi QVGA aman."));
+    Serial.println(F("[PSRAM] Peringatan: PSRAM tidak terdeteksi. Menggunakan resolusi QVGA (DRAM)."));
     config.frame_size   = FRAMESIZE_QVGA; // 320 x 240
     config.jpeg_quality = 15;
     config.fb_count     = 1;
+    config.fb_location  = CAMERA_FB_IN_DRAM;
     config.grab_mode    = CAMERA_GRAB_WHEN_EMPTY;
   }
 
@@ -163,6 +175,11 @@ bool initCamera() {
 void setupWiFi() {
   Serial.printf("[WiFi] Menghubungkan ke SSID: %s ", WIFI_SSID);
   WiFi.mode(WIFI_STA);
+  WiFi.disconnect(true, false);
+  delay(200);
+  WiFi.setSleep(false);
+  WiFi.setTxPower(WIFI_POWER_15dBm); // Kurangi lonjakan arus pemancar WiFi
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   int attempts = 0;
@@ -174,11 +191,12 @@ void setupWiFi() {
 
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println();
-    Serial.printf("[WiFi] Terhubung! IP Kamera: %s | RSSI: %d dBm\n", 
+    Serial.printf("[WiFi] Terhubung! IP Kamera: %s | RSSI: %d dBm\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
   } else {
+    WiFi.disconnect(true, false);
     Serial.println();
-    Serial.println(F("[WiFi] Gagal terhubung ke WiFi."));
+    Serial.println(F("[WiFi] Gagal terhubung ke WiFi. Mencoba lagi dalam 10 detik."));
   }
 }
 

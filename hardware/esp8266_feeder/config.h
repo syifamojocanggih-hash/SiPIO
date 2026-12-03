@@ -2,7 +2,7 @@
 #define SIPIO_CONFIG_H
 
 const char* WIFI_SSID     = "SIPIO";
-const char* WIFI_PASSWORD = "$IPIOKUAT123";
+const char* WIFI_PASSWORD = "SIPIOKUAT123";
 
 const char* MQTT_SERVER   = "10.148.178.160";
 const int   MQTT_PORT     = 1883;

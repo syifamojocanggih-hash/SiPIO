@@ -11,12 +11,19 @@
  * 6. Sinkronisasi Jam Real-Time Berbasis NTP (Network Time Protocol)
  */
 
-#include <ESP8266WiFi.h>
+#if defined(ESP8266)
+  #include <ESP8266WiFi.h>
+  #include <Servo.h>
+#elif defined(ESP32)
+  #include <WiFi.h>
+#else
+  #include <WiFi.h>
+  #include <Servo.h>
+#endif
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
-#include <Servo.h>
 #include <LittleFS.h>
 #include <time.h>
 
@@ -27,12 +34,41 @@
   #include "config.h.example"
 #endif
 
+#if defined(ESP32)
+// Wrapper PWM Servo 50Hz berbasis LEDC bawaan ESP32 Core 3.x (tanpa bentrok library Servo AVR)
+class SiPIOEsp32Servo {
+  int _pin = -1;
+public:
+  void attach(int pin) {
+    _pin = pin;
+    ledcAttach(_pin, 50, 14);
+  }
+  void write(int angle) {
+    if (_pin < 0) return;
+    int clamped = constrain(angle, 0, 180);
+    uint32_t pulseUs = 500 + ((uint32_t)clamped * 1900) / 180;
+    uint32_t duty = (pulseUs * 16383UL) / 20000UL;
+    ledcWrite(_pin, duty);
+  }
+  void detach() {
+    if (_pin >= 0) {
+      ledcDetach(_pin);
+      _pin = -1;
+    }
+  }
+};
+#endif
+
 // -------------------------------------------------------------
 // Deklarasi Objek Perangkat Keras
 // -------------------------------------------------------------
 OneWire oneWire(PIN_DS18B20);
 DallasTemperature tempSensor(&oneWire);
+#if defined(ESP32)
+SiPIOEsp32Servo feederServo;
+#else
 Servo feederServo;
+#endif
 WiFiClient espWifiClient;
 PubSubClient mqttClient(espWifiClient);
 
