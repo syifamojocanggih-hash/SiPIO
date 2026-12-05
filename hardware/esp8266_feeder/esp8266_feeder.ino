@@ -93,8 +93,10 @@ unsigned long lastTelemetryMillis = 0;
 unsigned long lastMqttRetryMillis = 0;
 unsigned long lastWifiRetryMillis = 0;
 int lastFeedMinute = -1;
-float lastTemperature = 28.0;
+float lastTemperature = 0.0;
+bool hasValidTemperature = false;
 bool lastLevelOk = true;
+bool lastFeedStockOk = true;
 
 // Ambang Pengaman Lokal
 float thresholdTempMin = DEFAULT_TEMP_MIN;
@@ -102,6 +104,21 @@ float thresholdTempMax = DEFAULT_TEMP_MAX;
 unsigned long minGapMinutes = DEFAULT_MIN_GAP_MIN;
 unsigned long lastFeedSuccessMillis = 0;
 bool hasFedBefore = false;
+
+// State Debounce Tombol Hardware & Antrean Log Offline
+unsigned long lastButtonTriggerMillis = 0;
+bool prevExtButtonPressed = false;
+unsigned long extButtonDownSince = 0;
+bool prevBootButtonPressed = false;
+unsigned long bootButtonDownSince = 0;
+
+struct PendingFeedLog {
+  bool isSkip;
+  char payload[256];
+};
+#define MAX_PENDING_LOGS 8
+PendingFeedLog pendingLogs[MAX_PENDING_LOGS];
+int pendingLogCount = 0;
 
 // -------------------------------------------------------------
 // Prototipe Fungsi
@@ -112,6 +129,10 @@ void mqttCallback(char* topic, byte* payload, unsigned int length);
 void loadSchedulesFromFS();
 void saveSchedulesToFS(const char* jsonString);
 bool isWaterLevelSafe();
+bool isFeedStockAvailable();
+void publishOrQueueFeedEvent(bool isSkip, const char* jsonPayload);
+void flushPendingFeedEvents();
+void checkHardwareButton();
 void executeFeeding(int durationMs, const char* source);
 void sendTelemetry();
 void checkScheduledFeeding();
@@ -121,24 +142,75 @@ void checkScheduledFeeding();
 // =============================================================
 void setup() {
   Serial.begin(115200);
-  delay(500);
+  delay(1500);
   Serial.println();
   Serial.println(F("=========================================="));
   Serial.println(F("   SiPIO - ESP8266 Feeder Node Memulai   "));
   Serial.println(F("=========================================="));
 
-  // Inisialisasi Pin
-  pinMode(PIN_FLOAT_SWITCH, INPUT_PULLUP);
-  pinMode(PIN_LED_STATUS, OUTPUT);
-  digitalWrite(PIN_LED_STATUS, HIGH); // LED Builtin ESP8266 Active Low
-
-  // Inisialisasi Sensor Suhu DS18B20
+  // Inisialisasi Sensor Suhu DS18B20 (cek pin utama & scan pin lain bila tidak terdeteksi)
   tempSensor.begin();
   tempSensor.setResolution(11); // 11-bit resolusi (0.125°C presisi, ~375ms konversi)
-  Serial.println(F("[DS18B20] Sensor suhu air siap."));
+  int dsCount = tempSensor.getDeviceCount();
+  if (dsCount > 0) {
+    Serial.printf("[DS18B20] Terdeteksi %d sensor suhu air pada GPIO%d.\n", dsCount, PIN_DS18B20);
+  } else {
+    Serial.printf("[DS18B20] PERINGATAN: Sensor tidak terdeteksi pada GPIO%d! Memindai pin lain...\n", PIN_DS18B20);
+#if defined(ESP32)
+    const int scanPins[] = {2, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33};
+    const int scanCount = 17;
+#else
+    const int scanPins[] = {2, 12, 13, 14, 15};
+    const int scanCount = 5;
+#endif
+    bool foundElsewhere = false;
+    for (int i = 0; i < scanCount; i++) {
+      int candidate = scanPins[i];
+      if (candidate == PIN_DS18B20) continue;
+      OneWire probeBus(candidate);
+      uint8_t probeAddr[8];
+      if (probeBus.search(probeAddr)) {
+        Serial.printf("[DS18B20 SCAN] DITEMUKAN sensor DS18B20 di GPIO%d! Ubah PIN_DS18B20 di config.h ke %d atau pindahkan kabel ke GPIO%d.\n",
+                      candidate, candidate, PIN_DS18B20);
+        foundElsewhere = true;
+      }
+    }
+    if (!foundElsewhere) {
+      Serial.println(F("[DS18B20 SCAN] Tidak ada sensor ditemukan di pin mana pun -> cek kabel DATA/VCC(3.3V)/GND & resistor pull-up 4.7k ohm."));
+    }
+  }
+
+  // Inisialisasi Pin
+  pinMode(PIN_FLOAT_SWITCH, INPUT_PULLUP);
+  pinMode(PIN_IR_FEED, IR_FEED_ACTIVE_LOW ? INPUT_PULLUP : INPUT);
+  pinMode(PIN_FEED_BUTTON, BUTTON_ACTIVE_LOW ? INPUT_PULLUP : INPUT);
+#if USE_BUILTIN_BOOT_BTN
+  pinMode(PIN_BUILTIN_BUTTON, INPUT_PULLUP);
+#endif
+  pinMode(PIN_LED_STATUS, OUTPUT);
+  digitalWrite(PIN_LED_STATUS, HIGH); // LED Builtin ESP8266 Active Low
+  Serial.printf("[IR FEED] Sensor pakan FC-51 aktif di GPIO%d (D6), ambang jarak <= %dcm.\n",
+                PIN_IR_FEED, IR_DETECT_DISTANCE_CM);
+  Serial.printf("[BUTTON] Tombol hardware pakan manual aktif di GPIO%d (dan FLASH/BOOT GPIO%d).\n",
+                PIN_FEED_BUTTON, PIN_BUILTIN_BUTTON);
+
+  // Posisikan servo feeder ke sudut tertutup (0 deg) saat boot sekaligus cek respons mekanik di D1 (GPIO5)
+#if defined(ESP32)
+  feederServo.attach(PIN_SERVO);
+#else
+  feederServo.attach(PIN_SERVO, 500, 2400);
+#endif
+  feederServo.write(0);
+  delay(400);
+  feederServo.detach();
+  Serial.printf("[SERVO] Inisialisasi awal posisi 0 deg pada GPIO%d (D1) selesai.\n", PIN_SERVO);
 
   // Inisialisasi LittleFS Flash Storage
+#if defined(ESP32)
+  if (LittleFS.begin(true)) {
+#else
   if (LittleFS.begin()) {
+#endif
     Serial.println(F("[LittleFS] Sistem berkas flash berhasil dimuat."));
     loadSchedulesFromFS();
   } else {
@@ -150,21 +222,25 @@ void setup() {
   // Koneksi WiFi
   setupWiFi();
 
-  // Konfigurasi Sinkronisasi Waktu NTP (UTC+7 WIB)
+  // Konfigurasi Sinkronisasi Waktu NTP (UTC+7 WIB) hanya jika WiFi sudah terhubung
   configTime(TIMEZONE_OFFSET_HOURS * 3600, 0, NTP_SERVER_PRIMARY, NTP_SERVER_BACKUP);
-  Serial.println(F("[NTP] Menunggu sinkronisasi waktu jaringan..."));
-  time_t now = time(nullptr);
-  int ntpRetry = 0;
-  while (now < 8 * 3600 * 2 && ntpRetry < 15) {
-    delay(500);
-    Serial.print(F("."));
-    now = time(nullptr);
-    ntpRetry++;
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println(F("[NTP] Menunggu sinkronisasi waktu jaringan..."));
+    time_t now = time(nullptr);
+    int ntpRetry = 0;
+    while (now < 8 * 3600 * 2 && ntpRetry < 10) {
+      delay(500);
+      Serial.print(F("."));
+      now = time(nullptr);
+      ntpRetry++;
+    }
+    Serial.println();
+    struct tm timeinfo;
+    gmtime_r(&now, &timeinfo);
+    Serial.printf("[NTP] Waktu terkini: %02d:%02d:%02d\n", (timeinfo.tm_hour + TIMEZONE_OFFSET_HOURS) % 24, timeinfo.tm_min, timeinfo.tm_sec);
+  } else {
+    Serial.println(F("[NTP] WiFi belum terhubung, sinkronisasi waktu ditunda."));
   }
-  Serial.println();
-  struct tm timeinfo;
-  gmtime_r(&now, &timeinfo);
-  Serial.printf("[NTP] Waktu terkini: %02d:%02d:%02d\n", (timeinfo.tm_hour + TIMEZONE_OFFSET_HOURS) % 24, timeinfo.tm_min, timeinfo.tm_sec);
 
   // Konfigurasi Broker MQTT
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
@@ -193,8 +269,12 @@ void loop() {
     if (currentMillis - lastWifiRetryMillis > 15000) {
       lastWifiRetryMillis = currentMillis;
       Serial.println(F("[WiFi] Terputus. Mencoba menghubungkan kembali..."));
-      WiFi.disconnect();
+#if defined(ESP32)
+      WiFi.reconnect();
+#else
+      WiFi.disconnect(false);
       WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+#endif
       
       // Tunggu singkat (3 detik) agar tidak memblokir loop terlalu lama
       int retries = 0;
@@ -212,14 +292,17 @@ void loop() {
     }
   }
 
-  // 2. Publikasi Telemetri Periodik
+  // 2. Cek Tombol Fisik Hardware Pakan Manual (berfungsi baik online maupun offline)
+  checkHardwareButton();
+
+  // 3. Publikasi Telemetri Periodik
   unsigned long nowMillis = millis();
   if (nowMillis - lastTelemetryMillis >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMillis = nowMillis;
     sendTelemetry();
   }
 
-  // 3. Pengecekan Jadwal Pakan Otomatis (Offline-Capable via NTP + LittleFS)
+  // 4. Pengecekan Jadwal Pakan Otomatis (Offline-Capable via NTP + LittleFS)
   checkScheduledFeeding();
 
   delay(10);
@@ -275,6 +358,9 @@ void connectMQTT() {
     mqttClient.subscribe(TOPIC_SCHEDULES, 1);
     mqttClient.subscribe(TOPIC_THRESHOLDS, 1);
     Serial.printf("[MQTT] Berlangganan: %s, %s, %s\n", TOPIC_COMMAND, TOPIC_SCHEDULES, TOPIC_THRESHOLDS);
+
+    // Kirim log pakan yang sempat tertunda saat offline
+    flushPendingFeedEvents();
   } else {
     Serial.printf("GAGAL (rc=%d). Akan dicoba kembali dalam 5 detik.\n", mqttClient.state());
   }
@@ -300,7 +386,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       const char* action = doc["action"] | "";
       int durationMs = doc["duration_ms"] | DEFAULT_FEED_MS;
 
-      if (strcmp(action, "feed") == 0 || durationMs > 0) {
+      if (strcmp(action, "feed") == 0 || (strlen(action) == 0 && doc.containsKey("duration_ms"))) {
         Serial.printf("[AKSI] Perintah pakan manual diterima: durasi %d ms\n", durationMs);
         executeFeeding(durationMs, "Manual (MQTT Remote)");
       }
@@ -329,6 +415,97 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 
 // -------------------------------------------------------------
+// Antrean Log Pakan (Pastikan Semua Pakan Tercatat ke History Web)
+// -------------------------------------------------------------
+void publishOrQueueFeedEvent(bool isSkip, const char* jsonPayload) {
+  const char* targetTopic = isSkip ? TOPIC_EVENT_SKIP : TOPIC_EVENT_FEED;
+  if (mqttClient.connected() && mqttClient.publish(targetTopic, jsonPayload)) {
+    mqttClient.loop();
+    return;
+  }
+
+  if (pendingLogCount < MAX_PENDING_LOGS) {
+    pendingLogs[pendingLogCount].isSkip = isSkip;
+    strncpy(pendingLogs[pendingLogCount].payload, jsonPayload, sizeof(pendingLogs[pendingLogCount].payload) - 1);
+    pendingLogs[pendingLogCount].payload[sizeof(pendingLogs[pendingLogCount].payload) - 1] = '\0';
+    pendingLogCount++;
+    Serial.printf("[LOG ANTREAN] MQTT offline, log pakan disimpan sementara (%d/%d).\n", pendingLogCount, MAX_PENDING_LOGS);
+  }
+}
+
+void flushPendingFeedEvents() {
+  if (!mqttClient.connected() || pendingLogCount == 0) return;
+  Serial.printf("[LOG ANTREAN] Mengirim %d log pakan tertunda ke server...\n", pendingLogCount);
+  int remaining = 0;
+  for (int i = 0; i < pendingLogCount; i++) {
+    const char* targetTopic = pendingLogs[i].isSkip ? TOPIC_EVENT_SKIP : TOPIC_EVENT_FEED;
+    if (!mqttClient.publish(targetTopic, pendingLogs[i].payload)) {
+      pendingLogs[remaining++] = pendingLogs[i];
+    }
+    delay(20);
+  }
+  pendingLogCount = remaining;
+}
+
+// -------------------------------------------------------------
+// Pembacaan Tombol Fisik Pakan Manual (Debounce + Anti-Spam)
+// -------------------------------------------------------------
+void checkHardwareButton() {
+  unsigned long now = millis();
+  if (now < 3000) return; // Abaikan kondisi pin sesaat setelah booting
+
+  // 1. Cek Tombol Eksternal di PIN_FEED_BUTTON (GPIO 13 / D7)
+  int extRaw = digitalRead(PIN_FEED_BUTTON);
+  bool extPressed = BUTTON_ACTIVE_LOW ? (extRaw == LOW) : (extRaw == HIGH);
+  if (extPressed) {
+    if (extButtonDownSince == 0) extButtonDownSince = now;
+    if (!prevExtButtonPressed && (now - extButtonDownSince >= 50) && (now - lastButtonTriggerMillis >= 1500)) {
+      prevExtButtonPressed = true;
+      lastButtonTriggerMillis = now;
+      Serial.println(F("[BUTTON] Tombol fisik pakan manual (GPIO13) ditekan!"));
+      executeFeeding(DEFAULT_FEED_MS, "Manual (Tombol Hardware)");
+    }
+  } else {
+    extButtonDownSince = 0;
+    prevExtButtonPressed = false;
+  }
+
+#if USE_BUILTIN_BOOT_BTN
+  // 2. Cek Tombol FLASH/BOOT Bawaan Board (GPIO 0, Active LOW)
+  bool bootPressed = (digitalRead(PIN_BUILTIN_BUTTON) == LOW);
+  if (bootPressed) {
+    if (bootButtonDownSince == 0) bootButtonDownSince = now;
+    if (!prevBootButtonPressed && (now - bootButtonDownSince >= 60) && (now - lastButtonTriggerMillis >= 1500)) {
+      prevBootButtonPressed = true;
+      lastButtonTriggerMillis = now;
+      Serial.println(F("[BUTTON] Tombol hardware FLASH/BOOT (GPIO0) ditekan!"));
+      executeFeeding(DEFAULT_FEED_MS, "Manual (Tombol Hardware)");
+    }
+  } else {
+    bootButtonDownSince = 0;
+    prevBootButtonPressed = false;
+  }
+#endif
+}
+
+// -------------------------------------------------------------
+// Cek Ketersediaan Pakan di Hopper via Sensor IR FC-51 (GPIO12 / D6)
+// Bila tidak ada makanan terdeteksi dalam jarak <= 3 cm -> dianggap Pakan Habis
+// -------------------------------------------------------------
+bool isFeedStockAvailable() {
+  int hits = 0;
+  for (int i = 0; i < 3; i++) {
+    int raw = digitalRead(PIN_IR_FEED);
+    bool detected = IR_FEED_ACTIVE_LOW ? (raw == LOW) : (raw == HIGH);
+    if (detected) hits++;
+    delay(3);
+  }
+  bool available = (hits >= 2);
+  lastFeedStockOk = available;
+  return available;
+}
+
+// -------------------------------------------------------------
 // Cek Keamanan Level Air Kolam (Float Switch Interlock)
 // -------------------------------------------------------------
 bool isWaterLevelSafe() {
@@ -350,45 +527,46 @@ void executeFeeding(int durationMs, const char* source) {
   if (!isWaterLevelSafe()) {
     Serial.println(F("[SAFETY INTERLOCK] BAHAYA: Level air kolam rendah! Aksi pakan DIBATALKAN."));
     
-    StaticJsonDocument<128> skipDoc;
+    StaticJsonDocument<192> skipDoc;
     skipDoc["reason"] = "low_level";
     skipDoc["source"] = source;
-    char buffer[128];
+    skipDoc["duration_ms"] = durationMs;
+    char buffer[192];
     serializeJson(skipDoc, buffer);
-    mqttClient.publish(TOPIC_EVENT_SKIP, buffer);
-    mqttClient.publish(TOPIC_TELEMETRY, buffer);
+    publishOrQueueFeedEvent(true, buffer);
     return;
   }
 
   // 2. PROTEKSI SUHU AIR EKSTREM (PRD Section 7 & F-07: 24 - 32 C)
-  if (lastTemperature < thresholdTempMin || lastTemperature > thresholdTempMax) {
+  if (hasValidTemperature && (lastTemperature < thresholdTempMin || lastTemperature > thresholdTempMax)) {
     Serial.printf("[SAFETY INTERLOCK] BAHAYA: Suhu air abnormal (%.1f C di luar rentang %.1f-%.1f C)! Pakan DITUNDA.\n",
                   lastTemperature, thresholdTempMin, thresholdTempMax);
     
-    StaticJsonDocument<128> skipDoc;
+    StaticJsonDocument<192> skipDoc;
     skipDoc["reason"] = "temperature_out_of_range";
     skipDoc["source"] = source;
+    skipDoc["duration_ms"] = durationMs;
     skipDoc["temp"] = lastTemperature;
-    char buffer[128];
+    char buffer[192];
     serializeJson(skipDoc, buffer);
-    mqttClient.publish(TOPIC_EVENT_SKIP, buffer);
-    mqttClient.publish(TOPIC_TELEMETRY, buffer);
+    publishOrQueueFeedEvent(true, buffer);
     return;
   }
 
-  // 3. PROTEKSI JEDA MINIMAL COOLDOWN (PRD Section 7 & F-09: 30 menit)
-  if (hasFedBefore && strstr(source, "Manual") == NULL) {
+  // 3. PROTEKSI JEDA MINIMAL COOLDOWN (Hanya berlaku untuk jadwal otomatis, pakan manual selalu aktif)
+  if (hasFedBefore && strstr(source, "Manual") == NULL && strstr(source, "Tombol") == NULL) {
     unsigned long elapsedMs = millis() - lastFeedSuccessMillis;
     unsigned long requiredGapMs = minGapMinutes * 60000UL;
     if (elapsedMs < requiredGapMs) {
       Serial.printf("[SAFETY INTERLOCK] Jeda %lu menit belum terpenuhi! Pakan DITUNDA.\n", minGapMinutes);
       
-      StaticJsonDocument<128> skipDoc;
+      StaticJsonDocument<192> skipDoc;
       skipDoc["reason"] = "cooldown_active";
       skipDoc["source"] = source;
-      char buffer[128];
+      skipDoc["duration_ms"] = durationMs;
+      char buffer[192];
       serializeJson(skipDoc, buffer);
-      mqttClient.publish(TOPIC_EVENT_SKIP, buffer);
+      publishOrQueueFeedEvent(true, buffer);
       return;
     }
   }
@@ -399,11 +577,17 @@ void executeFeeding(int durationMs, const char* source) {
   digitalWrite(PIN_LED_STATUS, LOW); // Nyalakan LED
 
   // Hubungkan servo hanya saat aksi pakan untuk mencegah getaran & dengung idle
+#if defined(ESP32)
   feederServo.attach(PIN_SERVO);
+#else
+  feederServo.attach(PIN_SERVO, 500, 2400);
+#endif
+  Serial.printf("[SERVO] GPIO%d (D1) -> buka 180 deg (%d ms)...\n", PIN_SERVO, durationMs);
   feederServo.write(180); // Putar tuas pelet ke posisi buka / putar penuh
   delay(durationMs);
+  Serial.printf("[SERVO] GPIO%d (D1) -> tutup 0 deg...\n", PIN_SERVO);
   feederServo.write(0);   // Kembalikan ke posisi tertutup
-  delay(300);
+  delay(650);             // Beri waktu penuh agar servo benar-benar kembali sebelum PWM dilepas
   feederServo.detach();   // Lepas kontrol PWM agar hemat daya & dingin
 
   digitalWrite(PIN_LED_STATUS, HIGH); // Matikan LED
@@ -411,18 +595,19 @@ void executeFeeding(int durationMs, const char* source) {
   hasFedBefore = true;
   Serial.println(F("[FEEDER] Pakan pelet selesai diberikan."));
 
-  // Publikasikan konfirmasi sukses ke MQTT (PRD Section 11 event/feed)
+  // Publikasikan konfirmasi sukses ke MQTT (atau antrekan bila sedang offline agar log history tetap lengkap)
   time_t now = time(nullptr);
   StaticJsonDocument<256> logDoc;
   logDoc["ts"] = (unsigned long)now;
   logDoc["result"] = "done";
   logDoc["source"] = source;
   logDoc["duration_ms"] = durationMs;
-  logDoc["reason"] = "Selesai tepat waktu";
+  logDoc["reason"] = (strstr(source, "Tombol") != NULL)
+    ? "Selesai: Tombol fisik hardware ditekan"
+    : "Selesai tepat waktu";
   char buffer[256];
   serializeJson(logDoc, buffer);
-  mqttClient.publish(TOPIC_EVENT_FEED, buffer);
-  mqttClient.publish(TOPIC_TELEMETRY, buffer);
+  publishOrQueueFeedEvent(false, buffer);
 }
 
 // -------------------------------------------------------------
@@ -430,6 +615,11 @@ void executeFeeding(int durationMs, const char* source) {
 // -------------------------------------------------------------
 void checkScheduledFeeding() {
   time_t now = time(nullptr);
+  // Abaikan cek jadwal bila waktu NTP belum tersinkron (mencegah jam epoch 1970 07:00 WIB memicu pakan)
+  if (now < 1700000000L) {
+    return;
+  }
+
   struct tm timeinfo;
   gmtime_r(&now, &timeinfo);
 
@@ -458,25 +648,65 @@ void checkScheduledFeeding() {
 // Baca Sensor & Publikasikan Telemetri ke Broker MQTT
 // -------------------------------------------------------------
 void sendTelemetry() {
-  // 1. Baca sensor suhu DS18B20
+  // 1. Baca sensor suhu DS18B20 (coba inisialisasi ulang otomatis bila bus baru tersambung)
+  if (tempSensor.getDeviceCount() == 0) {
+    tempSensor.begin();
+    tempSensor.setResolution(11);
+  }
   tempSensor.requestTemperatures();
   float tempC = tempSensor.getTempCByIndex(0);
 
-  // Filter nilai jika pembacaan gagal/kabel terlepas (-127.0°C)
+  // Filter nilai jika pembacaan gagal/kabel terlepas (-127.0°C atau 85.0°C power-on reset)
+  static int dsFailCount = 0;
   if (tempC > -50.0 && tempC < 85.0) {
     lastTemperature = tempC;
+    hasValidTemperature = true;
+    dsFailCount = 0;
+  } else {
+    hasValidTemperature = false;
+    dsFailCount++;
+    Serial.printf("[DS18B20] PERINGATAN: Sensor tidak terbaca (raw=%.1f C di GPIO%d). Cek kabel & pull-up 4.7k!\n",
+                  tempC, PIN_DS18B20);
+    if (dsFailCount % 4 == 1) {
+#if defined(ESP32)
+      const int scanPins[] = {12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33};
+      const int scanCount = 16;
+#else
+      const int scanPins[] = {12, 13, 14, 15};
+      const int scanCount = 4;
+#endif
+      bool foundElsewhere = false;
+      for (int i = 0; i < scanCount; i++) {
+        int candidate = scanPins[i];
+        if (candidate == PIN_DS18B20 || candidate == PIN_SERVO || candidate == PIN_LED_STATUS || candidate == PIN_FLOAT_SWITCH || candidate == PIN_FEED_BUTTON || candidate == PIN_IR_FEED) continue;
+        OneWire probeBus(candidate);
+        uint8_t probeAddr[8];
+        if (probeBus.search(probeAddr)) {
+          Serial.printf("[DS18B20 SCAN] DITEMUKAN sensor di GPIO%d! Pindahkan kabel DATA ke GPIO%d atau ubah config.h.\n",
+                        candidate, PIN_DS18B20);
+          foundElsewhere = true;
+        }
+      }
+      if (!foundElsewhere) {
+        Serial.println(F("[DS18B20 SCAN] Tidak ada sensor di pin lain -> cek kabel DATA/3.3V/GND & resistor pull-up 4.7k!"));
+      }
+    }
   }
 
-  // 2. Baca status pelampung air
+  // 2. Baca status pelampung air & sensor IR stok pakan (batas 3 cm)
   bool levelOk = isWaterLevelSafe();
+  bool feedOk = isFeedStockAvailable();
 
   // 3. Baca kekuatan sinyal WiFi
   int rssi = WiFi.RSSI();
 
   // 4. Susun JSON telemetri standar SiPIO
   StaticJsonDocument<256> doc;
-  doc["temp"] = round(lastTemperature * 10) / 10.0;
+  doc["temp"] = hasValidTemperature ? (round(lastTemperature * 10) / 10.0) : 0.0;
+  doc["temp_valid"] = hasValidTemperature;
   doc["level_ok"] = levelOk;
+  doc["feed_ok"] = feedOk;
+  doc["feed_empty"] = !feedOk;
   doc["rssi"] = rssi;
   doc["uptime"] = millis() / 1000;
 
@@ -487,8 +717,15 @@ void sendTelemetry() {
     mqttClient.publish(TOPIC_TELEMETRY, jsonBuffer);
   }
 
-  Serial.printf("[TELEMETRI] Suhu: %.1f°C | Air: %s | WiFi: %d dBm\n",
-                lastTemperature, levelOk ? "AMAN" : "RENDAH", rssi);
+  if (hasValidTemperature) {
+    Serial.printf("[TELEMETRI] Suhu: %.1f°C | Air: %s | Pakan(IR %dcm): %s | WiFi: %d dBm\n",
+                  lastTemperature, levelOk ? "AMAN" : "RENDAH", IR_DETECT_DISTANCE_CM,
+                  feedOk ? "ADA" : "HABIS", rssi);
+  } else {
+    Serial.printf("[TELEMETRI] Suhu: TIDAK TERDETEKSI | Air: %s | Pakan(IR %dcm): %s | WiFi: %d dBm\n",
+                  levelOk ? "AMAN" : "RENDAH", IR_DETECT_DISTANCE_CM,
+                  feedOk ? "ADA" : "HABIS", rssi);
+  }
 }
 
 // -------------------------------------------------------------

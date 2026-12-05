@@ -89,10 +89,13 @@ export const api = {
   },
 
   // 3. Trigger Feeding (Servo Motor)
-  async triggerFeed(duration_ms = 2000, source = 'Manual (Dashboard)') {
+  async triggerFeed(duration_ms = 2000, source = 'Manual (Dashboard)', bypass_cooldown = null) {
+    const shouldBypass = bypass_cooldown !== null
+      ? Boolean(bypass_cooldown)
+      : String(source || '').toLowerCase().includes('manual')
     return fetchJson('/feed', {
       method: 'POST',
-      body: JSON.stringify({ duration_ms, source })
+      body: JSON.stringify({ duration_ms, source, bypass_cooldown: shouldBypass })
     })
   },
 
@@ -173,6 +176,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ area, flash })
     })
+  },
+
+  async moveCameraServo(area = 'kolam') {
+    return fetchJson('/camera/move', {
+      method: 'POST',
+      body: JSON.stringify({ area })
+    })
+  },
+
+  async getCameraServoStatus() {
+    return fetchJson('/camera/servo-status')
   },
 
   async uploadCameraPhoto(file, area = 'kolam') {

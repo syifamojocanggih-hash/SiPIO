@@ -44,11 +44,22 @@ const char* TOPIC_THRESHOLDS  = "fish/feeder01/cfg/thresholds";
 #define FLOAT_ACTIVE_LOW    true // true: pelampung terhubung ke GND saat air aman
 
 // Motor Servo Pelet Pakan (PRD Tabel 10.2: Pin D1 / GPIO5)
-// Catatan: Jika rangkaian breadboard memakai D6 (GPIO12), ubah nilai di bawah menjadi 12
 #define PIN_SERVO           5   // D1 pada NodeMCU (GPIO5)
+
+// Sensor Jarak IR FC-51 Pendeteksi Stok Pakan (Pin D6 / GPIO12)
+// Kalibrasi trimpot modul FC-51 di jarak 3 cm: LOW = ada makanan, HIGH (>3 cm kosong) = pakan habis
+#define PIN_IR_FEED         12  // D6 pada NodeMCU (GPIO12)
+#define IR_FEED_ACTIVE_LOW  true
+#define IR_DETECT_DISTANCE_CM 3
 
 // LED Indikator Status & Aktivitas Pakan
 #define PIN_LED_STATUS      2   // D4 pada NodeMCU (GPIO2 / Builtin LED)
+
+// Tombol Fisik Beri Pakan Manual (hubungkan push-button antara GPIO13 dan GND)
+#define PIN_FEED_BUTTON     13  // D7 pada NodeMCU (GPIO13)
+#define BUTTON_ACTIVE_LOW   true
+#define USE_BUILTIN_BOOT_BTN true // Opsional: tombol FLASH/BOOT bawaan board (GPIO0) ikut memicu pakan manual
+#define PIN_BUILTIN_BUTTON  0
 
 // Parameter Ambang Pengaman Default (PRD Section 13.1)
 #define DEFAULT_TEMP_MIN    24.0 // Batas bawah suhu layak makan (°C)

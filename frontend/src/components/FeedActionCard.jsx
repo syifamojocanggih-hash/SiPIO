@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react'
-import { Play, Check, Info, Clock, AlertCircle, Calendar, Droplets, Palmtree, ShieldCheck } from 'lucide-react'
+import React, { useState, useMemo } from 'react'
+import { Play, Check, Info, Clock, AlertCircle, Calendar, Droplets, Palmtree, ShieldCheck, Package } from 'lucide-react'
 import { formatShortDateTime } from '../utils/formatters'
 
 export function FeedActionCard({ 
@@ -8,7 +8,6 @@ export function FeedActionCard({
   lastFeed, 
   lastFeedTimestamp,
   onTriggerFeed, 
-  onResetCooldown,
   triggerHaptic,
   scheduleTodayStats,
   vacationMode
@@ -16,35 +15,15 @@ export function FeedActionCard({
   const [duration, setDuration] = useState(thresholds.default_duration_ms || 2000)
   const [feedingState, setFeedingState] = useState('idle') // idle | sending | active | completed
   const [remainingTime, setRemainingTime] = useState(0)
-  const [currentTime, setCurrentTime] = useState(Date.now())
-
-  // Timer tick setiap 1 detik untuk menghitung sisa waktu jeda secara presisi
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(Date.now())
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [])
 
   // Safety checks
   const isWaterLow = !telemetry.level_ok
   const isTempOutOfRange = telemetry.temp > 0 && (telemetry.temp < thresholds.temp_min || telemetry.temp > thresholds.temp_max)
-  
-  // Perhitungan jeda waktu (cooldown) minimal 30 menit dari pemberian pakan terakhir
-  const minGapMinutes = thresholds.min_gap_min || 30
-  const totalCooldownSeconds = minGapMinutes * 60
+  const hasIrFeedSensor = telemetry.feed_ok !== null && telemetry.feed_ok !== undefined
+  const isFeedEmptyIr = telemetry.feed_ok === false
 
   // Timestamp pakan terakhir (prioritaskan sumber tunggal lastFeed agar sinkron dengan Overview)
   const effectiveLastFeedTime = (lastFeed && lastFeed.timestamp ? lastFeed.timestamp : 0) || lastFeedTimestamp || 0
-  const elapsedSeconds = effectiveLastFeedTime > 0 ? Math.floor((currentTime - effectiveLastFeedTime) / 1000) : 999999
-  const remainingCooldownSeconds = Math.max(0, totalCooldownSeconds - elapsedSeconds)
-  const isCooldownActive = remainingCooldownSeconds > 0
-  const progressPercent = Math.min(100, Math.max(0, (elapsedSeconds / totalCooldownSeconds) * 100))
-
-  // Format countdown string MM:SS
-  const remMinutes = Math.floor(remainingCooldownSeconds / 60)
-  const remSeconds = remainingCooldownSeconds % 60
-  const formattedCountdown = `${String(remMinutes).padStart(2, '0')}:${String(remSeconds).padStart(2, '0')}`
 
   // Label pakan terakhir (sinkron dengan OverviewPage)
   const lastFeedDisplay = useMemo(() => {
@@ -58,11 +37,6 @@ export function FeedActionCard({
   const handleFeedClick = async () => {
     if (isWaterLow) {
       alert('Tindakan Dibatalkan: Level air kolam terdeteksi rendah. Untuk keselamatan ikan dan peralatan, pakan ditunda.')
-      return
-    }
-
-    if (isCooldownActive) {
-      alert(`Pemberian pakan ditolak: Jeda pengaman ${minGapMinutes} menit masih aktif (${formattedCountdown} tersisa). Harap tunggu demi mencegah overfeeding ikan.`)
       return
     }
 
@@ -140,7 +114,7 @@ export function FeedActionCard({
                     type="button"
                     className={`duration-btn ${duration === dur ? 'active' : ''}`}
                     onClick={() => setDuration(dur)}
-                    disabled={feedingState !== 'idle' || isCooldownActive}
+                    disabled={feedingState !== 'idle'}
                   >
                     <span className="duration-btn-ms">{dur} ms</span>
                     <span className="duration-btn-g">~{(dur / 400).toFixed(0)}g</span>
@@ -149,98 +123,57 @@ export function FeedActionCard({
               </div>
             </div>
 
-            {/* Primary CTA Button with Cooldown Lock & Countdown */}
-            {isCooldownActive && feedingState === 'idle' ? (
-              <button
-                type="button"
-                id="btn-feed-now"
-                className="btn-feed-now cooldown-active"
-                disabled={true}
-                aria-label={`Jeda pengaman 30 menit aktif, sisa waktu ${formattedCountdown}`}
-              >
-                <Clock size={18} />
-                <span className="btn-feed-text">Jeda Pengaman:</span>
-                <span className="cooldown-timer-badge">{formattedCountdown}</span>
-                <span className="btn-feed-chip">Terkunci {minGapMinutes}m</span>
-                <div 
-                  className="cooldown-progress-bar" 
-                  style={{ width: `${100 - progressPercent}%` }} 
-                  title={`Progress jeda: ${progressPercent.toFixed(0)}%`}
-                />
-              </button>
-            ) : (
-              <button
-                type="button"
-                id="btn-feed-now"
-                className={`btn-feed-now ${feedingState === 'active' ? 'active-feeding' : ''}`}
-                onClick={handleFeedClick}
-                disabled={feedingState !== 'idle' || isWaterLow}
-                aria-label="Tombol Beri Pakan Sekarang"
-              >
-                {feedingState === 'idle' && (
-                  <>
-                    {isWaterLow ? (
-                      <>
-                        <AlertCircle size={18} />
-                        <span className="btn-feed-text">Level Air Rendah: Feeder Terkunci</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play size={18} fill="currentColor" />
-                        <span className="btn-feed-text">Beri Pakan Sekarang</span>
-                        <span className="btn-feed-chip">{duration}ms</span>
-                      </>
-                    )}
-                  </>
-                )}
-
-                {feedingState === 'sending' && (
-                  <span>Mengirim perintah ke dispenser...</span>
-                )}
-
-                {feedingState === 'active' && (
-                  <span>Servo Aktif: {remainingTime}s tersisa</span>
-                )}
-
-                {feedingState === 'completed' && (
-                  <>
-                    <Check size={20} />
-                    <span>Pemberian Pakan Selesai!</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {/* Safety rule message / Cooldown notice */}
-            {isCooldownActive ? (
-              <div className="feed-rules-notice cooldown-notice">
-                <AlertCircle size={16} className="text-amber" style={{ flexShrink: 0, marginTop: '2px' }} />
-                <div style={{ flex: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                  <span>
-                    <strong>Jeda Pengaman Aktif ({formattedCountdown} tersisa):</strong> Waktu jeda {minGapMinutes} menit dihitung sejak pakan terakhir untuk mencegah overfeeding dan menjaga kualitas air.
-                  </span>
-                  {onResetCooldown && (
-                    <button
-                      type="button"
-                      className="btn-link-reset-cooldown"
-                      onClick={onResetCooldown}
-                      title="Lewati jeda untuk keperluan pengujian simulasi"
-                    >
-                      ⚡ Lewati Jeda (Uji Coba)
-                    </button>
+            {/* Primary CTA Button (Beri Pakan Manual selalu aktif saat air aman) */}
+            <button
+              type="button"
+              id="btn-feed-now"
+              className={`btn-feed-now ${feedingState === 'active' ? 'active-feeding' : ''}`}
+              onClick={handleFeedClick}
+              disabled={feedingState !== 'idle' || isWaterLow}
+              aria-label="Tombol Beri Pakan Sekarang"
+            >
+              {feedingState === 'idle' && (
+                <>
+                  {isWaterLow ? (
+                    <>
+                      <AlertCircle size={18} />
+                      <span className="btn-feed-text">Level Air Rendah: Feeder Terkunci</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={18} fill="currentColor" />
+                      <span className="btn-feed-text">Beri Pakan Sekarang</span>
+                      <span className="btn-feed-chip">{duration}ms</span>
+                    </>
                   )}
-                </div>
-              </div>
-            ) : (
-              <div className="feed-rules-notice">
-                <Info size={16} className="text-cyan" style={{ flexShrink: 0, marginTop: '2px' }} />
-                <span>
-                  {isWaterLow 
-                    ? 'Tombol dinonaktifkan secara otomatis karena sensor float switch mendeteksi level air rendah.' 
-                    : `Sistem keselamatan: jeda minimal ${minGapMinutes} menit antar pakan. Sensor float switch aktif.`}
-                </span>
-              </div>
-            )}
+                </>
+              )}
+
+              {feedingState === 'sending' && (
+                <span>Mengirim perintah ke dispenser...</span>
+              )}
+
+              {feedingState === 'active' && (
+                <span>Servo Aktif: {remainingTime}s tersisa</span>
+              )}
+
+              {feedingState === 'completed' && (
+                <>
+                  <Check size={20} />
+                  <span>Pemberian Pakan Selesai!</span>
+                </>
+              )}
+            </button>
+
+            {/* Info status keselamatan sensor */}
+            <div className="feed-rules-notice">
+              <Info size={16} className="text-cyan" style={{ flexShrink: 0, marginTop: '2px' }} />
+              <span>
+                {isWaterLow
+                  ? 'Tombol dinonaktifkan secara otomatis karena sensor float switch mendeteksi level air rendah.'
+                  : 'Kontrol manual aktif. Sensor float switch memantau level air kolam secara otomatis.'}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -311,7 +244,7 @@ export function FeedActionCard({
               <div className="feeder-stat-bar-track">
                 <div 
                   className="feeder-stat-bar-fill cyan" 
-                  style={{ width: isCooldownActive ? `${Math.round(100 - progressPercent)}%` : '100%' }} 
+                  style={{ width: '100%' }} 
                 />
               </div>
             </div>
@@ -329,6 +262,27 @@ export function FeedActionCard({
                 <div 
                   className={`feeder-stat-bar-fill ${vacationMode?.enabled ? 'emerald' : 'neutral'}`} 
                   style={{ width: vacationMode?.enabled ? '100%' : '0%' }} 
+                />
+              </div>
+            </div>
+
+            {/* 5. Status Stok Pakan Sensor IR (Batas 3 cm) */}
+            <div className="feeder-hero-stat-card" style={{ gridColumn: '1 / -1' }}>
+              <div className="feeder-stat-card-top">
+                <span className="stat-chip-label">Stok Pakan (Sensor IR 3 cm · D6)</span>
+                <Package size={15} className={!hasIrFeedSensor ? 'text-dim' : isFeedEmptyIr ? 'text-rose' : 'text-emerald'} />
+              </div>
+              <div className={`stat-chip-val ${!hasIrFeedSensor ? 'text-dim' : isFeedEmptyIr ? 'text-rose' : 'text-emerald'}`}>
+                {!hasIrFeedSensor
+                  ? 'Menunggu Pembacaan Sensor IR'
+                  : isFeedEmptyIr
+                    ? 'Pakan Habis (Kosong > 3 cm)'
+                    : 'Pakan Tersedia (Terdeteksi <= 3 cm)'}
+              </div>
+              <div className="feeder-stat-bar-track">
+                <div
+                  className={`feeder-stat-bar-fill ${!hasIrFeedSensor ? 'neutral' : isFeedEmptyIr ? 'danger' : 'success'}`}
+                  style={{ width: !hasIrFeedSensor ? '0%' : isFeedEmptyIr ? '15%' : '100%' }}
                 />
               </div>
             </div>

@@ -21,6 +21,7 @@ import { api } from '../services/api'
 export function CameraMonitor({
   camStatus,
   cameraUpdate,
+  cameraServoStatus,
   hopperStock,
   onRefillHopper,
   snapshotHistory = [],
@@ -35,16 +36,22 @@ export function CameraMonitor({
   const [lastUpdated, setLastUpdated] = useState('Terbaru')
   const [cacheBuster, setCacheBuster] = useState(() => Date.now())
 
-  // Kontrol tambahan: Auto-Refresh (detik, 0 = manual) & Lampu Flash
+  // Kontrol tambahan: Auto-Refresh (detik, 0 = manual) & Flash
   const [autoIntervalSec, setAutoIntervalSec] = useState(0)
   const [nextRefreshIn, setNextRefreshIn] = useState(0)
   const [isFlashOn, setIsFlashOn] = useState(false)
 
-  // Mode pratinjau riwayat & status jepret
+  // Mode pratinjau riwayat, jepret & jeda putaran servo
   const [selectedSnapshot, setSelectedSnapshot] = useState(null)
   const [captureNotice, setCaptureNotice] = useState(null)
+  const [isMovingServo, setIsMovingServo] = useState(false)
   const refreshTimerRef = useRef(null)
   const noticeTimerRef = useRef(null)
+  const servoFallbackTimerRef = useRef(null)
+  const servoUnlockTimerRef = useRef(null)
+  const servoMoveStartedAtRef = useRef(0)
+  const triggerCaptureRef = useRef(null)
+  const captureStartedForZeroRef = useRef(false)
 
   const filteredHistoryCount = snapshotHistory.filter(
     (snap) => (snap?.area || 'kolam') === activeArea
@@ -74,8 +81,72 @@ export function CameraMonitor({
     return () => {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+      if (servoFallbackTimerRef.current) clearTimeout(servoFallbackTimerRef.current)
+      if (servoUnlockTimerRef.current) clearTimeout(servoUnlockTimerRef.current)
     }
   }, [])
+
+  const finishServoMove = (targetArea) => {
+    if (servoFallbackTimerRef.current) {
+      clearTimeout(servoFallbackTimerRef.current)
+      servoFallbackTimerRef.current = null
+    }
+    if (servoUnlockTimerRef.current) {
+      clearTimeout(servoUnlockTimerRef.current)
+      servoUnlockTimerRef.current = null
+    }
+    setIsMovingServo(false)
+    const areaLabel = targetArea === 'hopper' ? 'Wadah Pakan (Hopper)' : 'Permukaan Akuarium'
+    setCaptureNotice({
+      type: 'success',
+      text: `Servo kamera selesai mengarah ke ${areaLabel}. Siap dicek & dijepret!`
+    })
+    clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = setTimeout(() => setCaptureNotice(null), 2500)
+  }
+
+  // Dengarkan konfirmasi selesai gerak servo dari backend / ESP32-CAM
+  useEffect(() => {
+    if (!isMovingServo || !cameraServoStatus) return
+    if (cameraServoStatus.moving === false && cameraServoStatus.area === activeArea && cameraServoStatus.updatedAt >= servoMoveStartedAtRef.current) {
+      const elapsed = Date.now() - servoMoveStartedAtRef.current
+      const remainingMinMs = Math.max(0, 1200 - elapsed)
+      if (servoUnlockTimerRef.current) clearTimeout(servoUnlockTimerRef.current)
+      servoUnlockTimerRef.current = setTimeout(() => {
+        finishServoMove(activeArea)
+      }, remainingMinMs)
+    }
+  }, [cameraServoStatus, isMovingServo, activeArea])
+
+  const handleSwitchArea = (targetArea) => {
+    if (targetArea === activeArea || isMovingServo || isRefreshing) return
+    if (triggerHaptic) triggerHaptic(25)
+
+    if (servoFallbackTimerRef.current) clearTimeout(servoFallbackTimerRef.current)
+    if (servoUnlockTimerRef.current) clearTimeout(servoUnlockTimerRef.current)
+
+    const areaLabel = targetArea === 'hopper' ? 'Wadah Pakan (Hopper)' : 'Permukaan Akuarium'
+    servoMoveStartedAtRef.current = Date.now()
+    setActiveArea(targetArea)
+    setSelectedSnapshot(null)
+    setImgError(false)
+    setIsMovingServo(true)
+    captureStartedForZeroRef.current = false
+    setNextRefreshIn(autoIntervalSec)
+
+    clearTimeout(noticeTimerRef.current)
+    setCaptureNotice({
+      type: 'info',
+      text: `Memutar servo kamera ke ${areaLabel}... Tunggu hingga servo selesai berputar.`
+    })
+
+    api.moveCameraServo(targetArea).catch(() => {})
+
+    const maxWaitMs = camStatus?.online ? 3500 : 1600
+    servoFallbackTimerRef.current = setTimeout(() => {
+      finishServoMove(targetArea)
+    }, maxWaitMs)
+  }
 
   useEffect(() => {
     if (!showFullView) return
@@ -127,25 +198,38 @@ export function CameraMonitor({
     }, 7000)
   }
 
-  // Timer Auto-Refresh berkala
+  triggerCaptureRef.current = triggerRefreshCapture
+
+  // Timer Auto-Refresh berkala: hitung mundur hingga 0s (berhenti), baru jepret, lalu ulang siklus
   useEffect(() => {
     if (!autoIntervalSec) {
-      setNextRefreshIn(0)
+      captureStartedForZeroRef.current = false
       return
     }
-    setNextRefreshIn(autoIntervalSec)
-    const timer = setInterval(() => {
-      setNextRefreshIn((prev) => {
-        if (prev <= 1) {
-          triggerRefreshCapture('Otomatis')
-          return autoIntervalSec
-        }
-        return prev - 1
-      })
-    }, 1000)
-    return () => clearInterval(timer)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoIntervalSec, activeArea])
+
+    if (isRefreshing || isMovingServo) {
+      return
+    }
+
+    if (nextRefreshIn > 0) {
+      captureStartedForZeroRef.current = false
+      const timer = setTimeout(() => {
+        setNextRefreshIn((prev) => Math.max(0, prev - 1))
+      }, 1000)
+      return () => clearTimeout(timer)
+    }
+
+    if (captureStartedForZeroRef.current) {
+      captureStartedForZeroRef.current = false
+      setNextRefreshIn(autoIntervalSec)
+      return
+    }
+
+    captureStartedForZeroRef.current = true
+    if (triggerCaptureRef.current) {
+      triggerCaptureRef.current('Otomatis')
+    }
+  }, [autoIntervalSec, nextRefreshIn, isRefreshing, isMovingServo])
 
   const baseSrc = activeArea === 'kolam' ? '/camera/pond_latest.jpg' : '/camera/hopper_latest.jpg'
   const liveImageSrc = `${baseSrc}?t=${cacheBuster}`
@@ -185,7 +269,12 @@ export function CameraMonitor({
               aria-label="Interval pembaruan foto otomatis"
               style={{ minHeight: '40px', padding: '4px 10px', fontSize: '0.78rem', width: 'auto' }}
               value={autoIntervalSec}
-              onChange={(e) => setAutoIntervalSec(Number(e.target.value))}
+              onChange={(e) => {
+                const sec = Number(e.target.value)
+                captureStartedForZeroRef.current = false
+                setAutoIntervalSec(sec)
+                setNextRefreshIn(sec)
+              }}
             >
               <option value={0}>Refresh Manual</option>
               <option value={30}>Auto 30 dtk</option>
@@ -197,7 +286,7 @@ export function CameraMonitor({
             )}
           </div>
 
-          {/* Toggle Lampu Penerangan */}
+          {/* Toggle Flash Kamera */}
           <button
             type="button"
             className={`camera-btn ${isFlashOn ? 'flash-active' : ''}`}
@@ -206,10 +295,10 @@ export function CameraMonitor({
               setIsFlashOn((prev) => !prev)
             }}
             aria-pressed={isFlashOn}
-            title="Sakelar lampu pencahayaan akuarium"
+            title="Sakelar flash kamera ESP32-CAM"
           >
             <Lightbulb size={14} />
-            <span>{isFlashOn ? 'Lampu: Nyala' : 'Lampu'}</span>
+            <span>{isFlashOn ? 'Flash: Nyala' : 'Flash'}</span>
           </button>
 
           {/* Unduh Snapshot */}
@@ -230,12 +319,12 @@ export function CameraMonitor({
             id="btn-camera-refresh"
             className="camera-btn primary-capture"
             onClick={() => triggerRefreshCapture('Manual')}
-            disabled={isRefreshing}
+            disabled={isRefreshing || isMovingServo}
             aria-label="Jepret foto terbaru dari ESP32-CAM sekarang"
-            title="Minta ESP32-CAM mengambil foto sekarang"
+            title={isMovingServo ? 'Menunggu servo selesai berputar...' : 'Minta ESP32-CAM mengambil foto sekarang'}
           >
-            {isRefreshing ? <RefreshCw size={15} className="spin-anim" /> : <Camera size={15} />}
-            <span>{isRefreshing ? 'Menjepret...' : 'Jepret Foto'}</span>
+            {isRefreshing || isMovingServo ? <RefreshCw size={15} className="spin-anim" /> : <Camera size={15} />}
+            <span>{isMovingServo ? 'Putar Servo...' : isRefreshing ? 'Menjepret...' : 'Jepret Foto'}</span>
           </button>
         </div>
       </div>
@@ -261,11 +350,8 @@ export function CameraMonitor({
           role="tab"
           aria-selected={activeArea === 'kolam'}
           className={`tab-btn ${activeArea === 'kolam' ? 'active' : ''}`}
-          onClick={() => {
-            setActiveArea('kolam')
-            setSelectedSnapshot(null)
-            setImgError(false)
-          }}
+          disabled={isMovingServo || isRefreshing}
+          onClick={() => handleSwitchArea('kolam')}
         >
           <Eye size={16} />
           <span>Area Permukaan Akuarium</span>
@@ -277,11 +363,8 @@ export function CameraMonitor({
           role="tab"
           aria-selected={activeArea === 'hopper'}
           className={`tab-btn ${activeArea === 'hopper' ? 'active' : ''}`}
-          onClick={() => {
-            setActiveArea('hopper')
-            setSelectedSnapshot(null)
-            setImgError(false)
-          }}
+          disabled={isMovingServo || isRefreshing}
+          onClick={() => handleSwitchArea('hopper')}
         >
           <Sparkles size={16} />
           <span>Wadah Pakan (Hopper)</span>

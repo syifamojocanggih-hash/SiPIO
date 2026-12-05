@@ -25,6 +25,7 @@ import {
 const EMPTY_TELEMETRY = {
   temp: 0,
   level_ok: true,
+  feed_ok: null,
   rssi: 0,
   esp_online: false,
   cam_online: false,
@@ -261,8 +262,13 @@ export default function App() {
 
   const lastNotifiedRef = useRef({})
 
-  // Real-time camera snapshot updates from camera stream/upload
+  // Real-time camera snapshot updates & pan servo status
   const [cameraUpdate, setCameraUpdate] = useState(null)
+  const [cameraServoStatus, setCameraServoStatus] = useState({
+    moving: false,
+    area: 'kolam',
+    updatedAt: 0
+  })
 
   // Real-time FastAPI WebSocket & MQTT Bridge Connection
   const handleTelemetryUpdate = useCallback((newTelem, isRealTelemetry = false) => {
@@ -480,7 +486,12 @@ export default function App() {
 
   const handleFeedEvent = useCallback((feedEntry) => {
     setFeedLogs((prev) => {
-      if (prev.some((p) => p.id === feedEntry.id)) return prev
+      const idx = prev.findIndex((p) => p.id === feedEntry.id)
+      if (idx >= 0) {
+        const next = [...prev]
+        next[idx] = { ...next[idx], ...feedEntry }
+        return next
+      }
       return [feedEntry, ...prev]
     })
     if (feedEntry.result === 'done') {
@@ -523,12 +534,24 @@ export default function App() {
     }
   }, [handleCaptureSnapshot])
 
+  const handleCameraServoUpdate = useCallback((servoMsg) => {
+    setCameraServoStatus({
+      moving: Boolean(servoMsg?.moving),
+      area: servoMsg?.area || 'kolam',
+      updatedAt: servoMsg?.timestamp || Date.now()
+    })
+    if (servoMsg?.cam_online !== undefined) {
+      setCamStatus({ online: Boolean(servoMsg.cam_online) })
+    }
+  }, [])
+
   const iotConnection = useIoTConnection({
     onTelemetryUpdate: handleTelemetryUpdate,
     onFeedEvent: handleFeedEvent,
     onSchedulesUpdate: handleSchedulesUpdate,
     onThresholdsUpdate: handleThresholdsUpdate,
-    onCameraUpdate: handleCameraUpdate
+    onCameraUpdate: handleCameraUpdate,
+    onCameraServoUpdate: handleCameraServoUpdate
   })
 
   const handleClearSnapshotHistory = useCallback((area) => {
@@ -895,7 +918,18 @@ export default function App() {
     })
   }
 
-  if (hopperStock.currentGrams <= Math.max(10, Math.round(hopperStock.capacityGrams * 0.15)) && !dismissedAlertIds.includes('alert_hopper_low')) {
+  if (telemetry.feed_ok === false && !dismissedAlertIds.includes('alert_ir_feed_empty')) {
+    activeAlerts.push({
+      id: 'alert_ir_feed_empty',
+      type: 'danger',
+      title: 'Pakan Habis (Sensor IR)',
+      message: 'Sensor IR tidak mendeteksi makanan dalam jarak 3 cm. Segera isi ulang wadah pakan (hopper).'
+    })
+  } else if (
+    (telemetry.feed_ok === null || telemetry.feed_ok === undefined) &&
+    hopperStock.currentGrams <= Math.max(10, Math.round(hopperStock.capacityGrams * 0.15)) &&
+    !dismissedAlertIds.includes('alert_hopper_low')
+  ) {
     activeAlerts.push({
       id: 'alert_hopper_low',
       type: 'warning',
@@ -1080,6 +1114,7 @@ export default function App() {
             vacationMode={vacationMode}
             tempHistory={tempHistory}
             cameraUpdate={cameraUpdate}
+            cameraServoStatus={cameraServoStatus}
             hopperStock={hopperStock}
           />
         )}
@@ -1117,6 +1152,7 @@ export default function App() {
           <CameraPage
             camStatus={camStatus}
             cameraUpdate={cameraUpdate}
+            cameraServoStatus={cameraServoStatus}
             telemetry={telemetry}
             thresholds={thresholds}
             lastFeedTimestamp={lastFeedTimestamp}

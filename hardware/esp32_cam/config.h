@@ -33,7 +33,16 @@ const int CAPTURE_INTERVAL_SEC = 300;
 #define FLASH_LED_PIN     4
 
 // -------------------------------------------------------------
-// 4. Pin Mapping AI-Thinker ESP32-CAM (OV2640 Sensor)
+// 4. Konfigurasi Servo Pan Kamera (Kolam <-> Hopper)
+// -------------------------------------------------------------
+#define PIN_CAMERA_SERVO     13    // GPIO 13 untuk sinyal servo pada AI-Thinker ESP32-CAM
+#define SERVO_LEDC_CHANNEL   8     // Channel >= 8 (Low-Speed) agar tidak bentrok Timer 0 Kamera
+#define SERVO_ANGLE_KOLAM    30    // Sudut servo menghadap Permukaan Akuarium / Kolam (0-180)
+#define SERVO_ANGLE_HOPPER   130   // Sudut servo menghadap Wadah Pakan / Hopper (0-180)
+#define SERVO_SETTLE_MS      600   // Waktu tunggu mekanik servo stabil sebelum jepret (ms)
+
+// -------------------------------------------------------------
+// 5. Pin Mapping AI-Thinker ESP32-CAM (OV2640 Sensor)
 // -------------------------------------------------------------
 #define PWDN_GPIO_NUM     32
 #define RESET_GPIO_NUM    -1

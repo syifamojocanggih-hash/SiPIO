@@ -6,7 +6,8 @@ export function useIoTConnection({
   onFeedEvent,
   onSchedulesUpdate,
   onThresholdsUpdate,
-  onCameraUpdate
+  onCameraUpdate,
+  onCameraServoUpdate
 }) {
   const [isConnected, setIsConnected] = useState(false)
   const [backendOnline, setBackendOnline] = useState(false)
@@ -89,6 +90,10 @@ export function useIoTConnection({
             if (onCameraUpdate) {
               onCameraUpdate(msg.data)
             }
+          } else if (msg.type === 'camera_servo') {
+            if (onCameraServoUpdate) {
+              onCameraServoUpdate(msg)
+            }
           }
         } catch (err) {
           console.warn('[SiPIO] Gagal memparsing pesan WS:', err)
@@ -115,7 +120,7 @@ export function useIoTConnection({
     } catch {
       setIsConnected(false)
     }
-  }, [onTelemetryUpdate, onFeedEvent, onSchedulesUpdate, onThresholdsUpdate, onCameraUpdate])
+  }, [onTelemetryUpdate, onFeedEvent, onSchedulesUpdate, onThresholdsUpdate, onCameraUpdate, onCameraServoUpdate])
 
   useEffect(() => {
     isMountedRef.current = true

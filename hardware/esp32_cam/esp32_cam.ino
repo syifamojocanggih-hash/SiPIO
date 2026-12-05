@@ -24,6 +24,34 @@
   #include "config.h.example"
 #endif
 
+#define STATUS_LED_PIN 33    // LED merah kecil bawaan AI-Thinker ESP32-CAM (Active LOW: LOW = Nyala)
+#define FLASH_LEDC_CHANNEL 9 // Channel PWM Low-Speed khusus Flash LED (aman dari Kamera Timer 0)
+#define FLASH_PWM_DUTY 115   // Kecerahan Flash ~45% (115/255) agar terang tanpa bikin tegangan drop saat jepret
+
+// -------------------------------------------------------------
+// Wrapper PWM Servo 50Hz ESP32 (Channel Low-Speed >= 8 agar aman dari Kamera XCLK Timer 0)
+// -------------------------------------------------------------
+class SiPIOCamServo {
+  int _pin = -1;
+public:
+  bool attach(int pin, uint8_t channel = SERVO_LEDC_CHANNEL) {
+    _pin = pin;
+    return ledcAttachChannel(_pin, 50, 14, channel);
+  }
+  void write(int angle) {
+    if (_pin < 0) return;
+    int clamped = constrain(angle, 0, 180);
+    uint32_t pulseUs = 500 + ((uint32_t)clamped * 1900) / 180;
+    uint32_t duty = (pulseUs * 16383UL) / 20000UL;
+    ledcWrite(_pin, duty);
+  }
+  void relax() {
+    if (_pin >= 0) {
+      ledcWrite(_pin, 0);
+    }
+  }
+};
+
 // -------------------------------------------------------------
 // Variabel Timer & State
 // -------------------------------------------------------------
@@ -32,12 +60,18 @@ unsigned long lastWifiRetryMillis = 0;
 unsigned long lastPollMillis = 0;
 bool isCameraInitialized = false;
 bool initialPhotoUploaded = false;
+SiPIOCamServo camServo;
+char currentServoArea[16] = "";
 
 // -------------------------------------------------------------
 // Prototipe Fungsi
 // -------------------------------------------------------------
 bool initCamera();
-void setupWiFi();
+void initWiFi();
+void reconnectWiFi();
+void setFlashLed(bool on);
+bool aimCameraServo(const char* area, bool forceMove = false);
+void notifyServoReady(const char* area);
 bool captureAndUploadPhoto(const char* areaOverride = nullptr, bool flashOverride = false);
 void pollCaptureCommand();
 
@@ -48,32 +82,50 @@ void setup() {
   // Matikan brownout detector agar ESP32-CAM tidak reboot berulang saat kamera + WiFi menarik arus besar
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
 
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  digitalWrite(STATUS_LED_PIN, LOW); // Nyalakan LED merah tanda board mulai boot dengan daya stabil
+
+  // Beri jeda singkat agar catu daya eksternal (5V/adaptor) benar-benar stabil sebelum sensor & WiFi aktif
+  delay(1200);
+
   Serial.begin(115200);
-  delay(1000);
   Serial.println();
   Serial.println(F("=========================================="));
   Serial.println(F("   SiPIO - ESP32-CAM Camera Node Memulai  "));
   Serial.println(F("=========================================="));
 
-  // Inisialisasi Flash LED agar siap dipakai saat mode auto maupun perintah dari web
+  // Pastikan Flash LED mati saat standby sebelum inisialisasi kamera
   pinMode(FLASH_LED_PIN, OUTPUT);
-  digitalWrite(FLASH_LED_PIN, LOW); // Pastikan mati saat standby
+  digitalWrite(FLASH_LED_PIN, LOW);
 
-  // 1. Inisialisasi Sensor Kamera OV2640
+  // 1. Inisialisasi Sensor Kamera OV2640 lebih dulu dalam kondisi bus & LEDC bersih
   isCameraInitialized = initCamera();
   if (!isCameraInitialized) {
-    Serial.println(F("[KAMERA] KRITIS: Inisialisasi kamera OV2640 gagal! Periksa kabel pita."));
+    Serial.println(F("[KAMERA] KRITIS: Inisialisasi kamera OV2640 gagal! Periksa kabel pita & konektor hitam."));
   } else {
     Serial.println(F("[KAMERA] Kamera OV2640 berhasil diinisialisasi."));
   }
 
-  // 2. Hubungkan ke Jaringan WiFi Kolam
-  setupWiFi();
+  // 2. Hubungkan ke Jaringan WiFi Kolam lebih dulu sebelum menggerakkan servo (mencegah drop arus saat boot)
+  initWiFi();
 
-  // 3. Ambil dan unggah foto pertama saat booting
+  // 3. Aktifkan PWM halus Flash LED (~45% di Low-Speed ch 9) & Servo Pan (Low-Speed ch 8)
+  ledcAttachChannel(FLASH_LED_PIN, 5000, 8, FLASH_LEDC_CHANNEL);
+  setFlashLed(false);
+
+  // 3. Inisialisasi Servo Pan Kamera di GPIO13 (channel Low-Speed 8) & arahkan ke posisi awal
+  if (camServo.attach(PIN_CAMERA_SERVO, SERVO_LEDC_CHANNEL)) {
+    Serial.printf("[SERVO] PWM servo siap di GPIO%d (LEDC ch %d).\n", PIN_CAMERA_SERVO, SERVO_LEDC_CHANNEL);
+    aimCameraServo(CAMERA_AREA, true);
+  } else {
+    Serial.printf("[SERVO] PERINGATAN: Gagal inisialisasi PWM servo di GPIO%d!\n", PIN_CAMERA_SERVO);
+  }
+
+  // 4. Ambil dan unggah foto pertama saat booting
   if (isCameraInitialized && WiFi.status() == WL_CONNECTED) {
     Serial.println(F("[BOOT] Mengambil foto perdana kolam..."));
     initialPhotoUploaded = captureAndUploadPhoto();
+    lastCaptureMillis = millis();
   }
 }
 
@@ -83,23 +135,27 @@ void setup() {
 void loop() {
   unsigned long currentMillis = millis();
 
-  // Pastikan koneksi WiFi tetap aktif (coba ulang tiap 10 detik agar tidak spam driver WiFi)
+  // Pastikan koneksi WiFi tetap aktif (coba ulang tiap 10 detik tanpa reset ulang netstack)
   if (WiFi.status() != WL_CONNECTED) {
+    digitalWrite(STATUS_LED_PIN, (currentMillis / 300) % 2 == 0 ? LOW : HIGH); // Kedip pelan saat cari WiFi
     if (currentMillis - lastWifiRetryMillis >= 10000UL) {
       lastWifiRetryMillis = currentMillis;
       Serial.println(F("[WiFi] Terputus. Menghubungkan ulang..."));
-      setupWiFi();
+      reconnectWiFi();
     }
+  } else {
+    digitalWrite(STATUS_LED_PIN, LOW); // Nyala stabil saat WiFi terhubung
   }
 
   // Kirim foto perdana otomatis jika baru berhasil konek WiFi di loop()
   if (!initialPhotoUploaded && isCameraInitialized && WiFi.status() == WL_CONNECTED) {
     Serial.println(F("[BOOT] WiFi tersambung, mengambil foto perdana kolam..."));
     initialPhotoUploaded = captureAndUploadPhoto();
+    lastCaptureMillis = millis();
   }
 
-  // Polling perintah jepret langsung dari Web Dashboard setiap 2 detik (+ heartbeat online)
-  if (WiFi.status() == WL_CONNECTED && (currentMillis - lastPollMillis >= 2000UL)) {
+  // Polling perintah jepret & arah servo dari Web Dashboard setiap 1 detik (+ heartbeat online)
+  if (WiFi.status() == WL_CONNECTED && (currentMillis - lastPollMillis >= 1000UL)) {
     lastPollMillis = currentMillis;
     pollCaptureCommand();
   }
@@ -145,16 +201,18 @@ bool initCamera() {
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
 
-  // Konfigurasi buffer berdasarkan keberadaan memori PSRAM
+  // Konfigurasi buffer & XCLK berdasarkan keberadaan memori PSRAM
   if (psramFound()) {
     Serial.println(F("[PSRAM] Memori PSRAM terdeteksi (4MB). Menggunakan resolusi VGA tinggi."));
+    config.xclk_freq_hz = 20000000;
     config.frame_size   = FRAMESIZE_VGA;  // 640 x 480 (Optimal untuk bandwidth & kejelasan pelet)
     config.jpeg_quality = 12;             // Nilai 10-14: Kualitas tinggi, kompresi rendah
     config.fb_count     = 2;
     config.fb_location  = CAMERA_FB_IN_PSRAM;
     config.grab_mode    = CAMERA_GRAB_LATEST;
   } else {
-    Serial.println(F("[PSRAM] Peringatan: PSRAM tidak terdeteksi. Menggunakan resolusi QVGA (DRAM)."));
+    Serial.println(F("[PSRAM] Peringatan: PSRAM tidak terdeteksi. Menggunakan resolusi QVGA (DRAM, XCLK 10MHz)."));
+    config.xclk_freq_hz = 10000000;       // 10MHz lebih stabil untuk DMA DRAM (mencegah FB-OVF / frame NULL)
     config.frame_size   = FRAMESIZE_QVGA; // 320 x 240
     config.jpeg_quality = 15;
     config.fb_count     = 1;
@@ -162,10 +220,34 @@ bool initCamera() {
     config.grab_mode    = CAMERA_GRAB_WHEN_EMPTY;
   }
 
-  // Jalankan inisialisasi driver kamera
+  // Power-cycle sensor OV2640 via pin PWDN (GPIO 32) agar sensor bersih dari status hang/brownout sebelumnya
+  if (PWDN_GPIO_NUM >= 0) {
+    pinMode(PWDN_GPIO_NUM, OUTPUT);
+    digitalWrite(PWDN_GPIO_NUM, HIGH);
+    delay(120);
+    digitalWrite(PWDN_GPIO_NUM, LOW);
+    delay(120);
+  }
+
+  // Jalankan inisialisasi driver kamera (coba ulang 1x dengan XCLK 10MHz bila percobaan pertama gagal)
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
-    Serial.printf("[KAMERA] Gagal inisialisasi driver (Kode error: 0x%x)\n", err);
+    Serial.printf("[KAMERA] Percobaan 1 gagal (Kode error: 0x%x - %s). Mencoba reset PWDN + 10MHz...\n",
+                  err, esp_err_to_name(err));
+    esp_camera_deinit();
+    if (PWDN_GPIO_NUM >= 0) {
+      digitalWrite(PWDN_GPIO_NUM, HIGH);
+      delay(150);
+      digitalWrite(PWDN_GPIO_NUM, LOW);
+      delay(150);
+    }
+    config.xclk_freq_hz = 10000000;
+    err = esp_camera_init(&config);
+  }
+
+  if (err != ESP_OK) {
+    Serial.printf("[KAMERA] Gagal inisialisasi driver (Kode error: 0x%x - %s)\n",
+                  err, esp_err_to_name(err));
     return false;
   }
 
@@ -186,11 +268,9 @@ bool initCamera() {
 // -------------------------------------------------------------
 // Pengaturan & Koneksi WiFi Kolam
 // -------------------------------------------------------------
-void setupWiFi() {
+void initWiFi() {
   Serial.printf("[WiFi] Menghubungkan ke SSID: %s ", WIFI_SSID);
   WiFi.mode(WIFI_STA);
-  WiFi.disconnect(false);
-  delay(150);
   WiFi.setSleep(false);
   WiFi.setTxPower(WIFI_POWER_15dBm); // Kurangi lonjakan arus pemancar WiFi
   WiFi.setAutoReconnect(true);
@@ -198,19 +278,41 @@ void setupWiFi() {
 
   int attempts = 0;
   while (WiFi.status() != WL_CONNECTED && attempts < 25) {
+    digitalWrite(STATUS_LED_PIN, (attempts % 2 == 0) ? LOW : HIGH); // Kedip cepat saat connecting
     delay(500);
     Serial.print(F("."));
     attempts++;
   }
 
   if (WiFi.status() == WL_CONNECTED) {
+    digitalWrite(STATUS_LED_PIN, LOW); // Nyala stabil saat WiFi berhasil konek
     Serial.println();
     Serial.printf("[WiFi] Terhubung! IP Kamera: %s | RSSI: %d dBm\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
   } else {
-    WiFi.disconnect(false);
+    digitalWrite(STATUS_LED_PIN, HIGH);
     Serial.println();
     Serial.println(F("[WiFi] Gagal terhubung ke WiFi. Mencoba lagi dalam 10 detik."));
+  }
+}
+
+void reconnectWiFi() {
+  WiFi.reconnect();
+
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 14) {
+    delay(400);
+    Serial.print(F("."));
+    attempts++;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println();
+    Serial.printf("[WiFi] Terhubung ulang! IP Kamera: %s | RSSI: %d dBm\n",
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  } else {
+    Serial.println();
+    Serial.println(F("[WiFi] Masih belum terhubung. Coba lagi 10 detik lagi."));
   }
 }
 
@@ -238,33 +340,120 @@ void pollCaptureCommand() {
     bool useFlash = (body.indexOf("\"flash\":true") >= 0 || body.indexOf("\"flash\": true") >= 0);
     const char* reqArea = (body.indexOf("\"hopper\"") >= 0) ? "hopper" : "kolam";
     Serial.printf("[WEB CMD] Perintah jepret diterima (area=%s, flash=%s)...\n", reqArea, useFlash ? "ON" : "OFF");
+    if (!isCameraInitialized) {
+      isCameraInitialized = initCamera();
+    }
     if (isCameraInitialized) {
       captureAndUploadPhoto(reqArea, useFlash);
+      lastCaptureMillis = millis();
+    } else {
+      aimCameraServo(reqArea, false);
+      notifyServoReady(reqArea);
     }
+  } else if (body.indexOf("\"move\":true") >= 0 || body.indexOf("\"move\": true") >= 0) {
+    const char* reqArea = (body.indexOf("\"hopper\"") >= 0) ? "hopper" : "kolam";
+    Serial.printf("[WEB CMD] Perintah arahkan servo diterima (area=%s)...\n", reqArea);
+    aimCameraServo(reqArea, false);
+    notifyServoReady(reqArea);
   }
+}
+
+void setFlashLed(bool on) {
+  if (!ledcWrite(FLASH_LED_PIN, on ? FLASH_PWM_DUTY : 0)) {
+    digitalWrite(FLASH_LED_PIN, on ? HIGH : LOW);
+  }
+}
+
+void notifyServoReady(const char* area) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  WiFiClient ackClient;
+  HTTPClient http;
+  http.setTimeout(1500);
+  if (!http.begin(ackClient, SERVER_HOST, SERVER_PORT, "/api/camera/servo-ack", false)) {
+    return;
+  }
+  http.addHeader("Content-Type", "application/json");
+  String payload = String("{\"area\":\"") + ((area != nullptr && strcmp(area, "hopper") == 0) ? "hopper" : "kolam") + "\"}";
+  http.POST(payload);
+  http.end();
+}
+
+// -------------------------------------------------------------
+// Gerakkan Servo Pan Kamera ke Sudut Area ("kolam" atau "hopper")
+// -------------------------------------------------------------
+bool aimCameraServo(const char* area, bool forceMove) {
+  const char* normalized = (area != nullptr && strcmp(area, "hopper") == 0) ? "hopper" : "kolam";
+  if (!forceMove && strcmp(currentServoArea, normalized) == 0) {
+    return false;
+  }
+
+  int targetAngle = (strcmp(normalized, "hopper") == 0) ? SERVO_ANGLE_HOPPER : SERVO_ANGLE_KOLAM;
+  Serial.printf("[SERVO] Mengarahkan kamera ke area '%s' (sudut %d deg)...\n", normalized, targetAngle);
+  camServo.write(targetAngle);
+  delay(SERVO_SETTLE_MS);
+  camServo.relax(); // Matikan sinyal holding PWM setelah posisi tercapai agar tidak jitter / membebani daya
+
+  strlcpy(currentServoArea, normalized, sizeof(currentServoArea));
+  return true;
 }
 
 // -------------------------------------------------------------
 // Ambil Foto Frame Buffer & Kirim via HTTP POST Multipart
 // -------------------------------------------------------------
 bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
+  const char* targetArea = (areaOverride != nullptr && strlen(areaOverride) > 0) ? areaOverride : CAMERA_AREA;
+
+  // 0. Arahkan servo kamera ke area target & buang 1 frame lama bila memakai dual-buffer PSRAM
+  bool servoMoved = aimCameraServo(targetArea, false);
+  if (servoMoved && psramFound()) {
+    camera_fb_t *staleFb = esp_camera_fb_get();
+    if (staleFb) {
+      esp_camera_fb_return(staleFb);
+      delay(50);
+    }
+  }
+
   bool turnOnFlash = USE_FLASH_LED || flashOverride;
   // Nyalakan Flash LED sesaat sebelum capture jika diaktifkan
   if (turnOnFlash) {
-    digitalWrite(FLASH_LED_PIN, HIGH);
-    delay(150); // Waktu sensor menyesuaikan eksposur cahaya
+    setFlashLed(true);
+    delay(120); // Waktu sensor menyesuaikan eksposur cahaya tanpa terlalu lama membebani daya
   }
 
-  // 1. Ambil Frame Buffer Foto JPEG dari Kamera
-  camera_fb_t *fb = esp_camera_fb_get();
+  // 1. Ambil Frame Buffer Foto JPEG dari Kamera (coba ulang dulu sebelum mematikan flash)
+  camera_fb_t *fb = nullptr;
+  for (int tryIdx = 0; tryIdx < 2 && !fb; tryIdx++) {
+    fb = esp_camera_fb_get();
+    if (!fb) {
+      delay(100);
+    }
+  }
 
-  // Matikan kembali Flash LED
+  // Selalu matikan Flash LED sebelum mencoba reset driver agar arus pulih
   if (turnOnFlash) {
-    digitalWrite(FLASH_LED_PIN, LOW);
+    setFlashLed(false);
   }
 
   if (!fb) {
-    Serial.println(F("[KAMERA] Gagal mengambil tangkapan frame buffer!"));
+    Serial.println(F("[KAMERA] Frame NULL, mencoba re-inisialisasi driver kamera OV2640..."));
+    esp_camera_deinit();
+    delay(150);
+    bool reinitOk = initCamera();
+    if (reinitOk) {
+      isCameraInitialized = true;
+      if (turnOnFlash) {
+        setFlashLed(true);
+        delay(80);
+      }
+      fb = esp_camera_fb_get();
+      if (turnOnFlash) {
+        setFlashLed(false);
+      }
+    }
+  }
+
+  if (!fb) {
+    Serial.println(F("[KAMERA] Gagal mengambil tangkapan frame buffer! Periksa kabel pita kamera OV2640 & suplai 5V."));
     return false;
   }
 
@@ -273,6 +462,7 @@ bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
 
   // 2. Hubungkan ke Server Backend FastAPI SiPIO
   WiFiClient client;
+  client.setTimeout(5000);
   Serial.printf("[HTTP] Menghubungi server backend %s:%d...\n", SERVER_HOST, SERVER_PORT);
 
   if (!client.connect(SERVER_HOST, SERVER_PORT)) {
@@ -280,8 +470,6 @@ bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
     esp_camera_fb_return(fb);
     return false;
   }
-
-  const char* targetArea = (areaOverride != nullptr && strlen(areaOverride) > 0) ? areaOverride : CAMERA_AREA;
 
   // 3. Susun Payload HTTP Multipart/Form-Data
   String boundary = "----WebKitFormBoundarySiPIOEsp32Cam";
@@ -320,13 +508,15 @@ bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
   size_t chunkSize = 1024;
 
   for (size_t n = 0; n < fbLen; n += chunkSize) {
-    if (n + chunkSize < fbLen) {
-      client.write(fbBuf, chunkSize);
-      fbBuf += chunkSize;
-    } else {
-      size_t remainder = fbLen - n;
-      client.write(fbBuf, remainder);
+    size_t toWrite = (n + chunkSize < fbLen) ? chunkSize : (fbLen - n);
+    size_t written = client.write(fbBuf, toWrite);
+    if (written == 0 || !client.connected()) {
+      Serial.println(F("[HTTP] Koneksi terputus saat mengunggah chunk foto!"));
+      esp_camera_fb_return(fb);
+      client.stop();
+      return false;
     }
+    fbBuf += written;
   }
 
   // 7. Kirim Penutup Boundary Multipart

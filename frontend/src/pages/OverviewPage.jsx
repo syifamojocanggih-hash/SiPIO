@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId } from 'react'
+import React, { useState, useEffect, useId, useRef } from 'react'
 import {
   Camera,
   CameraOff,
@@ -6,7 +6,6 @@ import {
   Maximize2,
   Thermometer,
   Waves,
-  Clock,
   Play,
   ArrowUpRight,
   Wifi,
@@ -15,7 +14,8 @@ import {
   X,
   AlertTriangle,
   Sparkles,
-  Eye
+  Eye,
+  Package
 } from 'lucide-react'
 import { AlertBanner } from '../components/AlertBanner'
 import { TempChart } from '../components/TempChart'
@@ -266,7 +266,6 @@ export function OverviewPage({
   telemetry,
   thresholds,
   lastFeed,
-  lastFeedTimestamp,
   activeAlerts,
   onDismissAlert,
   espStatus,
@@ -278,26 +277,21 @@ export function OverviewPage({
   vacationMode,
   tempHistory = { '1h': [], '24h': [], '7d': [] },
   cameraUpdate,
+  cameraServoStatus,
   hopperStock
 }) {
   // Camera Hero State
   const [activeArea, setActiveArea] = useState('kolam') // 'kolam' | 'hopper'
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [isMovingServo, setIsMovingServo] = useState(false)
   const [showFullView, setShowFullView] = useState(false)
   const [imgError, setImgError] = useState(false)
   const [lastUpdated, setLastUpdated] = useState('Terbaru')
   const [cacheBuster, setCacheBuster] = useState(() => Date.now())
-
-  // Live ticker untuk countdown cooldown pakan
-  const [nowEpoch, setNowEpoch] = useState(() => Date.now())
+  const servoFallbackRef = useRef(null)
+  const servoUnlockRef = useRef(null)
+  const servoStartedAtRef = useRef(0)
   const [isQuickFeeding, setIsQuickFeeding] = useState(false)
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNowEpoch(Date.now())
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [])
 
   // Dengarkan update upload snapshot real-time dari WebSocket ESP32-CAM
   useEffect(() => {
@@ -322,6 +316,7 @@ export function OverviewPage({
   }, [showFullView])
 
   const handleRefreshCam = async () => {
+    if (isMovingServo || isRefreshing) return
     if (triggerHaptic) triggerHaptic(25)
     setIsRefreshing(true)
     setImgError(false)
@@ -336,10 +331,41 @@ export function OverviewPage({
     }, 3500)
   }
 
+  useEffect(() => {
+    return () => {
+      if (servoFallbackRef.current) clearTimeout(servoFallbackRef.current)
+      if (servoUnlockRef.current) clearTimeout(servoUnlockRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isMovingServo || !cameraServoStatus) return
+    if (cameraServoStatus.moving === false && cameraServoStatus.area === activeArea && cameraServoStatus.updatedAt >= servoStartedAtRef.current) {
+      const elapsed = Date.now() - servoStartedAtRef.current
+      const waitMs = Math.max(0, 1200 - elapsed)
+      if (servoUnlockRef.current) clearTimeout(servoUnlockRef.current)
+      servoUnlockRef.current = setTimeout(() => {
+        if (servoFallbackRef.current) clearTimeout(servoFallbackRef.current)
+        setIsMovingServo(false)
+      }, waitMs)
+    }
+  }, [cameraServoStatus, isMovingServo, activeArea])
+
   const handleSwitchArea = (area) => {
+    if (area === activeArea || isMovingServo || isRefreshing) return
     if (triggerHaptic) triggerHaptic(20)
+    if (servoFallbackRef.current) clearTimeout(servoFallbackRef.current)
+    if (servoUnlockRef.current) clearTimeout(servoUnlockRef.current)
+    servoStartedAtRef.current = Date.now()
     setActiveArea(area)
     setImgError(false)
+    setIsMovingServo(true)
+    api.moveCameraServo(area).catch(() => {})
+
+    const maxWaitMs = camStatus?.online ? 3500 : 1600
+    servoFallbackRef.current = setTimeout(() => {
+      setIsMovingServo(false)
+    }, maxWaitMs)
   }
 
   const baseSrc = activeArea === 'kolam' ? '/camera/pond_latest.jpg' : '/camera/hopper_latest.jpg'
@@ -354,22 +380,8 @@ export function OverviewPage({
   // Evaluasi level air
   const isWaterOk = Boolean(telemetry.level_ok)
 
-  // Evaluasi cooldown pakan 30 menit
-  const minGapMinutes = thresholds.min_gap_min || 30
-  const totalCooldownSeconds = minGapMinutes * 60
-  const effectiveLastFeedTime = lastFeedTimestamp || 0
-  const elapsedSeconds = effectiveLastFeedTime > 0 ? Math.floor((nowEpoch - effectiveLastFeedTime) / 1000) : 999999
-  const remainingCooldownSeconds = Math.max(0, totalCooldownSeconds - elapsedSeconds)
-  const isCooldownActive = remainingCooldownSeconds > 0
-  const remMinutes = Math.floor(remainingCooldownSeconds / 60)
-  const remSeconds = remainingCooldownSeconds % 60
-  const formattedCountdown = `${String(remMinutes).padStart(2, '0')}:${String(remSeconds).padStart(2, '0')}`
-  const cooldownProgress = isCooldownActive
-    ? Math.min(100, Math.max(4, ((totalCooldownSeconds - remainingCooldownSeconds) / totalCooldownSeconds) * 100))
-    : 100
-
   const handleQuickFeed = async () => {
-    if (!onTriggerFeed || isCooldownActive || !isWaterOk || isQuickFeeding) return
+    if (!onTriggerFeed || !isWaterOk || isQuickFeeding) return
     if (triggerHaptic) triggerHaptic(45)
     setIsQuickFeeding(true)
     const res = await onTriggerFeed({
@@ -487,7 +499,13 @@ export function OverviewPage({
               <div className="hub-camera-top-bar">
                 <span className="hub-cam-status-chip">
                   <span className={`status-dot ${camStatus.online ? 'online' : 'offline'}`} />
-                  <span>{camStatus.online ? 'Kamera Aktif' : 'Kamera Terputus'}</span>
+                  <span>
+                    {isMovingServo
+                      ? 'Memutar servo...'
+                      : camStatus.online
+                        ? 'Kamera Aktif'
+                        : 'Kamera Terputus'}
+                  </span>
                   <span className="hub-cam-time">· {lastUpdated}</span>
                 </span>
 
@@ -498,6 +516,7 @@ export function OverviewPage({
                       role="tab"
                       aria-selected={activeArea === 'kolam'}
                       className={`hub-cam-tab ${activeArea === 'kolam' ? 'active' : ''}`}
+                      disabled={isMovingServo || isRefreshing}
                       onClick={() => handleSwitchArea('kolam')}
                     >
                       <Eye size={14} />
@@ -508,6 +527,7 @@ export function OverviewPage({
                       role="tab"
                       aria-selected={activeArea === 'hopper'}
                       className={`hub-cam-tab ${activeArea === 'hopper' ? 'active' : ''}`}
+                      disabled={isMovingServo || isRefreshing}
                       onClick={() => handleSwitchArea('hopper')}
                     >
                       <Sparkles size={14} />
@@ -519,11 +539,11 @@ export function OverviewPage({
                     type="button"
                     className="hub-cam-icon-btn"
                     onClick={handleRefreshCam}
-                    disabled={isRefreshing}
+                    disabled={isRefreshing || isMovingServo}
                     aria-label="Jepret foto terbaru dari ESP32-CAM"
-                    title="Jepret Foto"
+                    title={isMovingServo ? 'Menunggu servo selesai berputar...' : 'Jepret Foto'}
                   >
-                    {isRefreshing ? <RefreshCw size={15} className="spin-anim" /> : <Camera size={15} />}
+                    {isRefreshing || isMovingServo ? <RefreshCw size={15} className="spin-anim" /> : <Camera size={15} />}
                   </button>
 
                   <button
@@ -557,7 +577,7 @@ export function OverviewPage({
                 <div className="hub-camera-chips">
                   <span className="hub-inline-chip">
                     <Thermometer size={14} className={isTempOutOfRange ? 'text-amber' : 'text-cyan'} />
-                    <span>{telemetry.temp.toFixed(1)}°C</span>
+                    <span>{hasTempReading ? `${telemetry.temp.toFixed(1)}°C` : '--.-°C'}</span>
                   </span>
                   <span className="hub-inline-chip">
                     <Waves size={14} className={isWaterOk ? 'text-emerald' : 'text-rose'} />
@@ -641,27 +661,91 @@ export function OverviewPage({
             </div>
           </article>
 
-          {/* 3. Pakan Terakhir + Aksi Cepat Gradasi */}
+          {/* 3. Pakan Terakhir + Status Stok Pakan IR (2 Bagian) */}
           <article className="hub-rail-card">
             <div className="hub-rail-header">
               <div>
-                <h3 className="hub-rail-title">Pakan Terakhir</h3>
-                <span className="hub-rail-subtitle">Dispenser pakan otomatis</span>
+                <h3 className="hub-rail-title">Pakan &amp; Stok Hopper</h3>
+                <span className="hub-rail-subtitle">Dispenser &amp; sensor IR batas 3 cm</span>
               </div>
             </div>
 
-            <div className="hub-feed-body">
-              <div className="hub-feed-time-row">
-                <span className="hub-feed-time">{lastFeed ? lastFeed.time : '--:--'}</span>
-                <span className="hub-feed-rel">{lastFeed ? lastFeed.relative : 'Belum ada data'}</span>
+            <div className="hub-feed-split">
+              {/* Bagian 1: Pakan Terakhir */}
+              <div className="hub-feed-subpanel">
+                <span className="hub-feed-sublabel">Pakan Terakhir</span>
+                <div className="hub-feed-time-row">
+                  <span className="hub-feed-time">{lastFeed ? lastFeed.time : '--:--'}</span>
+                  <span className="hub-feed-rel">{lastFeed ? lastFeed.relative : 'Belum ada data'}</span>
+                </div>
+                <div className="hub-feed-meta-row">
+                  <span>
+                    {lastFeed
+                      ? `${lastFeed.source} · ${lastFeed.duration_ms} ms`
+                      : 'Menunggu jadwal pakan'}
+                  </span>
+                </div>
               </div>
-              <div className="hub-feed-meta-row">
-                <span>
-                  {lastFeed
-                    ? `${lastFeed.source} · ${lastFeed.duration_ms} ms`
-                    : 'Menunggu jadwal pakan'}
-                  {hopperStock ? ` · Stok ${hopperStock.currentGrams}g` : ''}
+
+              {/* Bagian 2: Status Stok Pakan (Sensor IR 3 cm) */}
+              <div
+                className={`hub-feed-subpanel ir-stock ${
+                  telemetry.feed_ok === false
+                    ? 'empty'
+                    : telemetry.feed_ok === true
+                      ? 'available'
+                      : 'waiting'
+                }`}
+                aria-label="Status ketersediaan pakan dari sensor IR"
+              >
+                <div className="hub-ir-head">
+                  <span className="hub-feed-sublabel">Stok Pakan (IR)</span>
+                  <Package
+                    size={14}
+                    className={
+                      telemetry.feed_ok === false
+                        ? 'text-rose'
+                        : telemetry.feed_ok === true
+                          ? 'text-emerald'
+                          : 'text-dim'
+                    }
+                  />
+                </div>
+                <span
+                  className={`hub-ir-status-val ${
+                    telemetry.feed_ok === false
+                      ? 'text-rose'
+                      : telemetry.feed_ok === true
+                        ? 'text-emerald'
+                        : 'text-dim'
+                  }`}
+                >
+                  {telemetry.feed_ok === false
+                    ? 'Sudah Habis'
+                    : telemetry.feed_ok === true
+                      ? 'Masih Ada'
+                      : 'Menunggu'}
                 </span>
+                <span className="hub-ir-status-desc">
+                  {telemetry.feed_ok === false
+                    ? 'Kosong > 3 cm · Segera isi'
+                    : telemetry.feed_ok === true
+                      ? 'Terdeteksi <= 3 cm'
+                      : hopperStock
+                        ? `Estimasi ~${hopperStock.currentGrams}g`
+                        : 'Cek sensor D6'}
+                </span>
+                <div className="hub-ir-bar-track" aria-hidden="true">
+                  <div
+                    className={`hub-ir-bar-fill ${
+                      telemetry.feed_ok === false
+                        ? 'empty'
+                        : telemetry.feed_ok === true
+                          ? 'available'
+                          : 'waiting'
+                    }`}
+                  />
+                </div>
               </div>
             </div>
 
@@ -677,17 +761,6 @@ export function OverviewPage({
                   <AlertTriangle size={15} />
                   <span>Ditahan (Air Rendah)</span>
                 </button>
-              ) : isCooldownActive ? (
-                <div className="hub-cooldown-pill" title={`Jeda pengaman ${minGapMinutes} menit aktif`}>
-                  <div
-                    className="hub-cooldown-fill"
-                    style={{ width: `${cooldownProgress}%` }}
-                  />
-                  <div className="hub-cooldown-content">
-                    <Clock size={14} />
-                    <span>Jeda Aman · {formattedCountdown}</span>
-                  </div>
-                </div>
               ) : (
                 <button
                   type="button"

@@ -71,6 +71,7 @@ LEGACY_TOPIC_SCHEDULES = "sipio/feeder/schedules"
 class TelemetryData(BaseModel):
     temp: float = Field(0.0, description="Suhu air kolam dari sensor DS18B20 (°C)")
     level_ok: bool = Field(True, description="Level air kolam aman (Float Switch GPIO14)")
+    feed_ok: Optional[bool] = Field(None, description="Ketersediaan pakan dari sensor IR FC-51 GPIO12 (True = ada <=3cm, False = habis)")
     rssi: int = Field(0, description="Kekuatan sinyal WiFi ESP8266 (dBm)")
     esp_online: bool = Field(False, description="Status online modul feeder ESP8266")
     cam_online: bool = Field(False, description="Status online modul kamera ESP32-CAM")
@@ -113,7 +114,12 @@ has_real_telemetry = False
 esp_last_seen_ms: int = 0
 cam_last_seen_ms: int = 0
 pending_camera_capture: Optional[dict] = None
+pending_camera_move: Optional[dict] = None
+camera_servo_busy: bool = False
+camera_servo_target: str = "kolam"
+camera_servo_busy_until_ms: int = 0
 last_feed_epoch_s: float = 0.0  # Merekam epoch pemberian pakan terakhir untuk validasi jeda 30 menit
+last_remote_feed_epoch_s: float = 0.0  # Merekam epoch perintah feed terakhir dari Web/API untuk dedup MQTT
 main_event_loop: Optional[asyncio.AbstractEventLoop] = None
 
 # -------------------------------------------------------------
@@ -197,24 +203,40 @@ def on_mqtt_message(client, userdata, msg):
                 esp_last_seen_ms = now_ms
                 return
 
-            current_telemetry.temp = float(payload.get("temp", current_telemetry.temp))
+            raw_temp = payload.get("temp")
+            temp_valid = bool(payload.get("temp_valid", True))
+            if raw_temp is not None:
+                parsed_temp = float(raw_temp)
+                if not temp_valid or parsed_temp <= -50.0 or parsed_temp >= 85.0 or parsed_temp <= 0.0:
+                    temp_valid = False
+                    current_telemetry.temp = 0.0
+                else:
+                    current_telemetry.temp = parsed_temp
+            else:
+                temp_valid = False
+
             current_telemetry.level_ok = bool(payload.get("level_ok", current_telemetry.level_ok))
+            if "feed_ok" in payload:
+                current_telemetry.feed_ok = bool(payload.get("feed_ok"))
+            elif "feed_empty" in payload:
+                current_telemetry.feed_ok = not bool(payload.get("feed_empty"))
             current_telemetry.rssi = int(payload.get("rssi", current_telemetry.rssi))
             current_telemetry.esp_online = True
             current_telemetry.timestamp = now_ms
             esp_last_seen_ms = now_ms
             has_real_telemetry = True
 
-            # Rekam pembacaan sensor nyata ke database
+            # Rekam pembacaan sensor nyata ke database (jangan catat jika sensor suhu terputus)
             try:
                 with SessionLocal() as db_session:
-                    db_session.add(TelemetryLogModel(
-                        device_id="feeder01",
-                        temp=current_telemetry.temp,
-                        level_ok=current_telemetry.level_ok,
-                        rssi=current_telemetry.rssi,
-                        timestamp=current_telemetry.timestamp
-                    ))
+                    if temp_valid:
+                        db_session.add(TelemetryLogModel(
+                            device_id="feeder01",
+                            temp=current_telemetry.temp,
+                            level_ok=current_telemetry.level_ok,
+                            rssi=current_telemetry.rssi,
+                            timestamp=current_telemetry.timestamp
+                        ))
                     dev = db_session.query(DeviceModel).filter_by(id="feeder01").first()
                     if dev:
                         dev.is_online = True
@@ -267,20 +289,28 @@ def on_mqtt_message(client, userdata, msg):
                 src = payload.get("source", "Jadwal Otomatis (ESP)")
                 dur = int(payload.get("duration_ms", 2000))
                 reason = payload.get("reason", "Selesai tepat waktu")
-                last_feed_epoch_s = time.time()
+                now_sec = time.time()
+                last_feed_epoch_s = now_sec
 
                 with SessionLocal() as db_session:
-                    # Hindari duplikasi jika perintah manual dari dashboard baru saja dicatat dalam 15 detik terakhir
+                    # Deduplikasi hanya jika event berasal dari konfirmasi MQTT perintah web baru-baru ini (<15 dtk)
                     recent_manual = None
-                    if "Manual" in src:
+                    is_remote_confirm = (src == "Manual (MQTT Remote)") and (now_sec - last_remote_feed_epoch_s < 15.0)
+                    if is_remote_confirm:
                         recent_manual = (
                             db_session.query(FeedLogModel)
                             .filter(FeedLogModel.result == "done")
                             .order_by(FeedLogModel.id.desc())
                             .first()
                         )
-                    if recent_manual and (time.time() - last_feed_epoch_s < 15) and "Manual" in recent_manual.source and recent_manual.duration_ms == dur and "Dikonfirmasi" not in recent_manual.reason:
-                        recent_manual.reason = f"Dikonfirmasi ESP8266: {reason} ({dur}ms)"
+                    if (
+                        recent_manual
+                        and "Manual" in recent_manual.source
+                        and "Tombol" not in recent_manual.source
+                        and recent_manual.duration_ms == dur
+                        and "Dikonfirmasi" not in recent_manual.reason
+                    ):
+                        recent_manual.reason = f"Dikonfirmasi perangkat: {reason} ({dur}ms)"
                         db_session.commit()
                         db_session.refresh(recent_manual)
                         target_log = recent_manual
@@ -533,6 +563,7 @@ def get_device_status(db: Session = Depends(get_db)):
         "rssi": current_telemetry.rssi,
         "temp": current_telemetry.temp,
         "level_ok": current_telemetry.level_ok,
+        "feed_ok": current_telemetry.feed_ok,
         "uptime_seconds": int(time.time() - start_time),
         "mqtt_connected": mqtt_connected,
         "timestamp": current_telemetry.timestamp
@@ -641,7 +672,7 @@ def get_telemetry_history(
 
 @app.post("/api/feed")
 async def trigger_feeding(req: FeedRequest, db: Session = Depends(get_db)):
-    global last_feed_epoch_s
+    global last_feed_epoch_s, last_remote_feed_epoch_s
 
     # Proteksi 1: Sensor Level Air (PRD Section 11 & 13)
     if not current_telemetry.level_ok:
@@ -675,10 +706,11 @@ async def trigger_feeding(req: FeedRequest, db: Session = Depends(get_db)):
             detail="Pemberian pakan ditolak: Level air kolam rendah (Proteksi keselamatan aktif)."
         )
 
-    # Proteksi 2: Jeda Minimal Antar Pakan 30 Menit (PRD Section 11 & 13)
+    # Proteksi 2: Jeda Minimal Antar Pakan 30 Menit untuk jadwal otomatis (pakan manual bebas kapan saja)
     min_gap_sec = current_thresholds.min_gap_min * 60
     time_since_last_feed = time.time() - last_feed_epoch_s
-    if last_feed_epoch_s > 0 and time_since_last_feed < min_gap_sec and not req.bypass_cooldown:
+    is_manual_feed = req.bypass_cooldown or ("manual" in req.source.lower())
+    if last_feed_epoch_s > 0 and time_since_last_feed < min_gap_sec and not is_manual_feed:
         rem_sec = int(min_gap_sec - time_since_last_feed)
         rem_min = rem_sec // 60
         rem_s = rem_sec % 60
@@ -735,8 +767,10 @@ async def trigger_feeding(req: FeedRequest, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(done_log)
 
-    # Perbarui epoch waktu pakan terakhir untuk memulai jeda pengaman 30 menit
-    last_feed_epoch_s = time.time()
+    # Perbarui epoch waktu pakan terakhir & remote feed untuk dedup konfirmasi MQTT
+    now_sec = time.time()
+    last_feed_epoch_s = now_sec
+    last_remote_feed_epoch_s = now_sec
 
     log_entry = {
         "id": done_log.id,
@@ -953,12 +987,95 @@ class CameraCaptureRequest(BaseModel):
     flash: bool = Field(False)
 
 
+class CameraServoMoveRequest(BaseModel):
+    area: str = Field("kolam")
+
+
+@app.post("/api/camera/move")
+async def request_camera_servo_move(req: CameraServoMoveRequest):
+    """Mengarahkan servo pan ESP32-CAM ke area target ('kolam' atau 'hopper')"""
+    global pending_camera_move, camera_servo_busy, camera_servo_target, camera_servo_busy_until_ms
+    area_clean = "hopper" if "hopper" in req.area.lower() else "kolam"
+    now_ms = int(time.time() * 1000)
+    pending_camera_move = {
+        "id": now_ms,
+        "area": area_clean,
+        "requested_at": now_ms
+    }
+    camera_servo_busy = True
+    camera_servo_target = area_clean
+    camera_servo_busy_until_ms = now_ms + 4000
+
+    if mqtt_connected:
+        mqtt_client.publish(
+            "fish/feeder01/cam/cmd",
+            json.dumps({"action": "move", "area": area_clean}),
+            qos=1
+        )
+
+    await ws_manager.broadcast({
+        "type": "camera_servo",
+        "moving": True,
+        "area": area_clean,
+        "cam_online": current_telemetry.cam_online,
+        "timestamp": now_ms
+    })
+
+    logger.info(f"Perintah arahkan servo kamera diterima dari Web (area={area_clean})")
+    return {
+        "success": True,
+        "moving": True,
+        "cam_online": current_telemetry.cam_online,
+        "area": area_clean,
+        "message": f"Perintah arahkan servo ke {area_clean} dikirim"
+    }
+
+
+@app.post("/api/camera/servo-ack")
+async def acknowledge_camera_servo_move(req: CameraServoMoveRequest):
+    """Diterima dari ESP32-CAM saat servo pan selesai bergerak ke sudut target"""
+    global camera_servo_busy, camera_servo_target, camera_servo_busy_until_ms, cam_last_seen_ms
+    area_clean = "hopper" if "hopper" in req.area.lower() else "kolam"
+    now_ms = int(time.time() * 1000)
+    cam_last_seen_ms = now_ms
+    current_telemetry.cam_online = True
+    camera_servo_busy = False
+    camera_servo_target = area_clean
+    camera_servo_busy_until_ms = 0
+
+    await ws_manager.broadcast({
+        "type": "camera_servo",
+        "moving": False,
+        "area": area_clean,
+        "cam_online": True,
+        "timestamp": now_ms
+    })
+
+    logger.info(f"Servo ESP32-CAM selesai mengarah ke area={area_clean}")
+    return {"success": True, "moving": False, "area": area_clean}
+
+
+@app.get("/api/camera/servo-status")
+def get_camera_servo_status():
+    """Status pergerakan servo pan ESP32-CAM saat ini"""
+    global camera_servo_busy
+    now_ms = int(time.time() * 1000)
+    if camera_servo_busy and now_ms >= camera_servo_busy_until_ms:
+        camera_servo_busy = False
+    return {
+        "moving": camera_servo_busy,
+        "area": camera_servo_target,
+        "cam_online": current_telemetry.cam_online
+    }
+
+
 @app.post("/api/camera/capture")
 async def request_camera_capture(req: CameraCaptureRequest):
     """Menerima perintah jepret dari Web Dashboard untuk diteruskan ke ESP32-CAM"""
-    global pending_camera_capture
+    global pending_camera_capture, pending_camera_move
     area_clean = "hopper" if "hopper" in req.area.lower() else "kolam"
     now_ms = int(time.time() * 1000)
+    pending_camera_move = None
     pending_camera_capture = {
         "id": now_ms,
         "area": area_clean,
@@ -984,8 +1101,8 @@ async def request_camera_capture(req: CameraCaptureRequest):
 
 @app.get("/api/camera/poll")
 async def poll_camera_command():
-    """Endpoint polling ringan untuk ESP32-CAM (heartbeat online + ambil perintah jepret)"""
-    global cam_last_seen_ms, pending_camera_capture
+    """Endpoint polling ringan untuk ESP32-CAM (heartbeat online + ambil perintah jepret/servo)"""
+    global cam_last_seen_ms, pending_camera_capture, pending_camera_move
     now_ms = int(time.time() * 1000)
     was_offline = not current_telemetry.cam_online
     current_telemetry.cam_online = True
@@ -1003,6 +1120,7 @@ async def poll_camera_command():
         age_ms = now_ms - int(pending_camera_capture.get("requested_at", 0))
         cmd = pending_camera_capture
         pending_camera_capture = None
+        pending_camera_move = None
         if age_ms <= 30000:
             return {
                 "capture": True,
@@ -1010,7 +1128,18 @@ async def poll_camera_command():
                 "flash": bool(cmd.get("flash", False))
             }
 
-    return {"capture": False}
+    if pending_camera_move:
+        age_ms = now_ms - int(pending_camera_move.get("requested_at", 0))
+        move_cmd = pending_camera_move
+        pending_camera_move = None
+        if age_ms <= 15000:
+            return {
+                "capture": False,
+                "move": True,
+                "area": move_cmd.get("area", "kolam")
+            }
+
+    return {"capture": False, "move": False}
 
 
 @app.get("/api/camera/history")

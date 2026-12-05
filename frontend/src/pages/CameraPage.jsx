@@ -16,9 +16,9 @@ import { api } from '../services/api'
 export function CameraPage({
   camStatus,
   cameraUpdate,
+  cameraServoStatus,
   telemetry,
   thresholds,
-  lastFeedTimestamp,
   onTriggerFeed,
   hopperStock,
   onRefillHopper,
@@ -30,12 +30,6 @@ export function CameraPage({
 }) {
   const [monitorCountdown, setMonitorCountdown] = useState(0)
   const [obsToast, setObsToast] = useState('')
-  const [nowEpoch, setNowEpoch] = useState(() => Date.now())
-
-  useEffect(() => {
-    const timer = setInterval(() => setNowEpoch(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
 
   // Countdown 10 detik untuk tangkapan "Sesudah Pakan"
   useEffect(() => {
@@ -61,17 +55,9 @@ export function CameraPage({
   }, [monitorCountdown, onCaptureSnapshot])
 
   const isWaterLow = !telemetry?.level_ok
-  const minGapMinutes = thresholds?.min_gap_min || 30
-  const totalCooldownSeconds = minGapMinutes * 60
-  const elapsedSeconds = lastFeedTimestamp > 0 ? Math.floor((nowEpoch - lastFeedTimestamp) / 1000) : 999999
-  const remainingCooldownSeconds = Math.max(0, totalCooldownSeconds - elapsedSeconds)
-  const isCooldownActive = remainingCooldownSeconds > 0
-  const remMin = Math.floor(remainingCooldownSeconds / 60)
-  const remSec = remainingCooldownSeconds % 60
-  const formattedCooldown = `${String(remMin).padStart(2, '0')}:${String(remSec).padStart(2, '0')}`
 
   const handleFeedAndMonitor = async () => {
-    if (isWaterLow || isCooldownActive || monitorCountdown > 0) return
+    if (isWaterLow || monitorCountdown > 0) return
     if (triggerHaptic) triggerHaptic(50)
 
     if (onTriggerFeed) {
@@ -146,6 +132,7 @@ export function CameraPage({
         <CameraMonitor
           camStatus={camStatus}
           cameraUpdate={cameraUpdate}
+          cameraServoStatus={cameraServoStatus}
           hopperStock={hopperStock}
           onRefillHopper={onRefillHopper}
           snapshotHistory={snapshotHistory}
@@ -181,8 +168,17 @@ export function CameraPage({
             <span>Air: <strong>{isWaterLow ? 'Rendah' : 'Normal'}</strong></span>
           </div>
           <div className="cam-mini-pill">
-            <Package size={14} className="text-cyan" />
-            <span>Stok Pelet: <strong>{hopperStock?.currentGrams ?? 0}g</strong></span>
+            <Package size={14} className={telemetry?.feed_ok === false ? 'text-rose' : 'text-cyan'} />
+            <span>
+              Stok Pelet:{' '}
+              <strong className={telemetry?.feed_ok === false ? 'text-rose' : ''}>
+                {telemetry?.feed_ok === false
+                  ? 'Habis (IR >3cm)'
+                  : telemetry?.feed_ok === true
+                    ? 'Tersedia (IR <=3cm)'
+                    : `${hopperStock?.currentGrams ?? 0}g`}
+              </strong>
+            </span>
           </div>
         </div>
 
@@ -198,11 +194,6 @@ export function CameraPage({
               <Clock size={16} className="text-cyan" />
               <span>Mengamati reaksi ikan... menangkap foto sesudah pakan dalam <strong>{monitorCountdown} dtk</strong></span>
             </div>
-          ) : isCooldownActive ? (
-            <button type="button" className="btn-feed-watch disabled" disabled>
-              <Clock size={16} />
-              <span>Jeda Pengaman Pakan Aktif ({formattedCooldown})</span>
-            </button>
           ) : (
             <button
               type="button"
