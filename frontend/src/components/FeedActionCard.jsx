@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { Play, Check, Info, Clock, AlertCircle, Calendar, Droplets, Palmtree, ShieldCheck } from 'lucide-react'
+import { formatShortDateTime } from '../utils/formatters'
 
 export function FeedActionCard({ 
   telemetry, 
@@ -27,14 +28,14 @@ export function FeedActionCard({
 
   // Safety checks
   const isWaterLow = !telemetry.level_ok
-  const isTempOutOfRange = telemetry.temp < thresholds.temp_min || telemetry.temp > thresholds.temp_max
+  const isTempOutOfRange = telemetry.temp > 0 && (telemetry.temp < thresholds.temp_min || telemetry.temp > thresholds.temp_max)
   
   // Perhitungan jeda waktu (cooldown) minimal 30 menit dari pemberian pakan terakhir
   const minGapMinutes = thresholds.min_gap_min || 30
   const totalCooldownSeconds = minGapMinutes * 60
 
-  // Timestamp pakan terakhir (prioritaskan lastFeedTimestamp dari state/localStorage)
-  const effectiveLastFeedTime = lastFeedTimestamp || (lastFeed && lastFeed.timestamp ? lastFeed.timestamp : 0)
+  // Timestamp pakan terakhir (prioritaskan sumber tunggal lastFeed agar sinkron dengan Overview)
+  const effectiveLastFeedTime = (lastFeed && lastFeed.timestamp ? lastFeed.timestamp : 0) || lastFeedTimestamp || 0
   const elapsedSeconds = effectiveLastFeedTime > 0 ? Math.floor((currentTime - effectiveLastFeedTime) / 1000) : 999999
   const remainingCooldownSeconds = Math.max(0, totalCooldownSeconds - elapsedSeconds)
   const isCooldownActive = remainingCooldownSeconds > 0
@@ -45,14 +46,14 @@ export function FeedActionCard({
   const remSeconds = remainingCooldownSeconds % 60
   const formattedCountdown = `${String(remMinutes).padStart(2, '0')}:${String(remSeconds).padStart(2, '0')}`
 
-  // Label pakan terakhir
+  // Label pakan terakhir (sinkron dengan OverviewPage)
   const lastFeedDisplay = useMemo(() => {
-    if (!effectiveLastFeedTime || effectiveLastFeedTime <= 0) return 'Belum ada hari ini'
-    const date = new Date(effectiveLastFeedTime)
-    const hours = String(date.getHours()).padStart(2, '0')
-    const mins = String(date.getMinutes()).padStart(2, '0')
-    return `${hours}:${mins} WIB`
-  }, [effectiveLastFeedTime])
+    if (lastFeed && lastFeed.time) {
+      return lastFeed.relative ? `${lastFeed.time} · ${lastFeed.relative}` : lastFeed.time
+    }
+    if (!effectiveLastFeedTime || effectiveLastFeedTime <= 0) return 'Belum ada'
+    return formatShortDateTime(effectiveLastFeedTime)
+  }, [lastFeed, effectiveLastFeedTime])
 
   const handleFeedClick = async () => {
     if (isWaterLow) {
@@ -262,12 +263,12 @@ export function FeedActionCard({
                 <span className="stat-chip-label">Jadwal Hari Ini</span>
                 <Calendar size={15} className="text-dim" />
               </div>
-              <div className={`stat-chip-val ${scheduleTodayStats?.isAllDone ? 'text-emerald' : 'text-amber'}`}>
+              <div className={`stat-chip-val ${scheduleTodayStats?.totalToday === 0 ? 'text-dim' : scheduleTodayStats?.isAllDone ? 'text-emerald' : 'text-cyan'}`}>
                 {scheduleTodayStats?.totalToday === 0
                   ? 'Tidak Ada'
                   : scheduleTodayStats?.isAllDone
-                  ? `Sudah (${scheduleTodayStats.completedToday}/${scheduleTodayStats.totalToday})`
-                  : `Belum (${scheduleTodayStats?.completedToday ?? 0}/${scheduleTodayStats?.totalToday ?? 0})`}
+                  ? `Selesai (${scheduleTodayStats.completedToday}/${scheduleTodayStats.totalToday})`
+                  : `${scheduleTodayStats?.completedToday ?? 0}/${scheduleTodayStats?.totalToday ?? 0} · Jam ${scheduleTodayStats?.nextTime || '--:--'}`}
               </div>
               <div className="feeder-stat-bar-track">
                 <div 
@@ -319,15 +320,15 @@ export function FeedActionCard({
             <div className="feeder-hero-stat-card">
               <div className="feeder-stat-card-top">
                 <span className="stat-chip-label">Mode Liburan</span>
-                <Palmtree size={15} className={vacationMode?.enabled ? 'text-emerald' : 'text-cyan'} />
+                <Palmtree size={15} className={vacationMode?.enabled ? 'text-emerald' : 'text-dim'} />
               </div>
-              <div className={`stat-chip-val ${vacationMode?.enabled ? 'text-emerald' : 'text-cyan'}`}>
-                {vacationMode?.enabled ? `${vacationMode.days} Hari (-20%)` : 'Siaga'}
+              <div className={`stat-chip-val ${vacationMode?.enabled ? 'text-emerald' : 'text-dim'}`}>
+                {vacationMode?.enabled ? `Aktif · ${vacationMode.days} Hari` : 'Nonaktif'}
               </div>
               <div className="feeder-stat-bar-track">
                 <div 
                   className={`feeder-stat-bar-fill ${vacationMode?.enabled ? 'emerald' : 'neutral'}`} 
-                  style={{ width: vacationMode?.enabled ? '100%' : '50%' }} 
+                  style={{ width: vacationMode?.enabled ? '100%' : '0%' }} 
                 />
               </div>
             </div>

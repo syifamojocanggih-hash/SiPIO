@@ -16,7 +16,7 @@ const char* WIFI_PASSWORD = "SIPIOKUAT123";
 // -------------------------------------------------------------
 // 2. Kredensial Backend Server FastAPI SiPIO
 // -------------------------------------------------------------
-const char* SERVER_HOST   = "10.63.146.49";
+const char* SERVER_HOST   = "10.50.243.49";
 const int   SERVER_PORT   = 8000;
 const char* UPLOAD_PATH   = "/api/camera/upload";
 

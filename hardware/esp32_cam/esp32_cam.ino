@@ -15,6 +15,7 @@
 #include "soc/rtc_cntl_reg.h"
 #include <WiFi.h>
 #include <WiFiClient.h>
+#include <HTTPClient.h>
 
 // Muat konfigurasi (jika config.h belum ada, gunakan config.h.example)
 #if __has_include("config.h")
@@ -28,14 +29,17 @@
 // -------------------------------------------------------------
 unsigned long lastCaptureMillis = 0;
 unsigned long lastWifiRetryMillis = 0;
+unsigned long lastPollMillis = 0;
 bool isCameraInitialized = false;
+bool initialPhotoUploaded = false;
 
 // -------------------------------------------------------------
 // Prototipe Fungsi
 // -------------------------------------------------------------
 bool initCamera();
 void setupWiFi();
-bool captureAndUploadPhoto();
+bool captureAndUploadPhoto(const char* areaOverride = nullptr, bool flashOverride = false);
+void pollCaptureCommand();
 
 // =============================================================
 // SETUP
@@ -51,11 +55,9 @@ void setup() {
   Serial.println(F("   SiPIO - ESP32-CAM Camera Node Memulai  "));
   Serial.println(F("=========================================="));
 
-  // Inisialisasi Flash LED jika diaktifkan
-  if (USE_FLASH_LED) {
-    pinMode(FLASH_LED_PIN, OUTPUT);
-    digitalWrite(FLASH_LED_PIN, LOW); // Pastikan mati saat standby
-  }
+  // Inisialisasi Flash LED agar siap dipakai saat mode auto maupun perintah dari web
+  pinMode(FLASH_LED_PIN, OUTPUT);
+  digitalWrite(FLASH_LED_PIN, LOW); // Pastikan mati saat standby
 
   // 1. Inisialisasi Sensor Kamera OV2640
   isCameraInitialized = initCamera();
@@ -71,7 +73,7 @@ void setup() {
   // 3. Ambil dan unggah foto pertama saat booting
   if (isCameraInitialized && WiFi.status() == WL_CONNECTED) {
     Serial.println(F("[BOOT] Mengambil foto perdana kolam..."));
-    captureAndUploadPhoto();
+    initialPhotoUploaded = captureAndUploadPhoto();
   }
 }
 
@@ -88,6 +90,18 @@ void loop() {
       Serial.println(F("[WiFi] Terputus. Menghubungkan ulang..."));
       setupWiFi();
     }
+  }
+
+  // Kirim foto perdana otomatis jika baru berhasil konek WiFi di loop()
+  if (!initialPhotoUploaded && isCameraInitialized && WiFi.status() == WL_CONNECTED) {
+    Serial.println(F("[BOOT] WiFi tersambung, mengambil foto perdana kolam..."));
+    initialPhotoUploaded = captureAndUploadPhoto();
+  }
+
+  // Polling perintah jepret langsung dari Web Dashboard setiap 2 detik (+ heartbeat online)
+  if (WiFi.status() == WL_CONNECTED && (currentMillis - lastPollMillis >= 2000UL)) {
+    lastPollMillis = currentMillis;
+    pollCaptureCommand();
   }
 
   // Pengambilan dan pengunggahan foto snapshot secara periodik
@@ -175,8 +189,8 @@ bool initCamera() {
 void setupWiFi() {
   Serial.printf("[WiFi] Menghubungkan ke SSID: %s ", WIFI_SSID);
   WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true, false);
-  delay(200);
+  WiFi.disconnect(false);
+  delay(150);
   WiFi.setSleep(false);
   WiFi.setTxPower(WIFI_POWER_15dBm); // Kurangi lonjakan arus pemancar WiFi
   WiFi.setAutoReconnect(true);
@@ -194,18 +208,49 @@ void setupWiFi() {
     Serial.printf("[WiFi] Terhubung! IP Kamera: %s | RSSI: %d dBm\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
   } else {
-    WiFi.disconnect(true, false);
+    WiFi.disconnect(false);
     Serial.println();
     Serial.println(F("[WiFi] Gagal terhubung ke WiFi. Mencoba lagi dalam 10 detik."));
   }
 }
 
 // -------------------------------------------------------------
+// Polling Perintah Jepret On-Demand dari Backend FastAPI SiPIO
+// -------------------------------------------------------------
+void pollCaptureCommand() {
+  WiFiClient pollClient;
+  HTTPClient http;
+  http.setTimeout(2000);
+  if (!http.begin(pollClient, SERVER_HOST, SERVER_PORT, "/api/camera/poll", false)) {
+    return;
+  }
+
+  int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    http.end();
+    return;
+  }
+
+  String body = http.getString();
+  http.end();
+
+  if (body.indexOf("\"capture\":true") >= 0 || body.indexOf("\"capture\": true") >= 0) {
+    bool useFlash = (body.indexOf("\"flash\":true") >= 0 || body.indexOf("\"flash\": true") >= 0);
+    const char* reqArea = (body.indexOf("\"hopper\"") >= 0) ? "hopper" : "kolam";
+    Serial.printf("[WEB CMD] Perintah jepret diterima (area=%s, flash=%s)...\n", reqArea, useFlash ? "ON" : "OFF");
+    if (isCameraInitialized) {
+      captureAndUploadPhoto(reqArea, useFlash);
+    }
+  }
+}
+
+// -------------------------------------------------------------
 // Ambil Foto Frame Buffer & Kirim via HTTP POST Multipart
 // -------------------------------------------------------------
-bool captureAndUploadPhoto() {
+bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
+  bool turnOnFlash = USE_FLASH_LED || flashOverride;
   // Nyalakan Flash LED sesaat sebelum capture jika diaktifkan
-  if (USE_FLASH_LED) {
+  if (turnOnFlash) {
     digitalWrite(FLASH_LED_PIN, HIGH);
     delay(150); // Waktu sensor menyesuaikan eksposur cahaya
   }
@@ -214,7 +259,7 @@ bool captureAndUploadPhoto() {
   camera_fb_t *fb = esp_camera_fb_get();
 
   // Matikan kembali Flash LED
-  if (USE_FLASH_LED) {
+  if (turnOnFlash) {
     digitalWrite(FLASH_LED_PIN, LOW);
   }
 
@@ -236,16 +281,18 @@ bool captureAndUploadPhoto() {
     return false;
   }
 
+  const char* targetArea = (areaOverride != nullptr && strlen(areaOverride) > 0) ? areaOverride : CAMERA_AREA;
+
   // 3. Susun Payload HTTP Multipart/Form-Data
   String boundary = "----WebKitFormBoundarySiPIOEsp32Cam";
   
   // Field 1: Area ("kolam" atau "hopper")
   String headArea = "--" + boundary + "\r\n" +
                     "Content-Disposition: form-data; name=\"area\"\r\n\r\n" +
-                    String(CAMERA_AREA) + "\r\n";
+                    String(targetArea) + "\r\n";
 
   // Field 2: File Foto JPEG
-  String filename = (String(CAMERA_AREA) == "hopper") ? "hopper_snap.jpg" : "pond_snap.jpg";
+  String filename = (String(targetArea) == "hopper") ? "hopper_snap.jpg" : "pond_snap.jpg";
   String headFile = "--" + boundary + "\r\n" +
                     "Content-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"\r\n" +
                     "Content-Type: image/jpeg\r\n\r\n";

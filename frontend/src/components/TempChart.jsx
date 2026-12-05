@@ -1,6 +1,5 @@
 import React, { useState, useId } from 'react'
 import { TrendingUp, AlertCircle, ArrowUpRight } from 'lucide-react'
-import { INITIAL_TEMP_HISTORY } from '../data/mockIoT'
 
 /**
  * Menghasilkan path kurva SVG halus (Catmull-Rom to Cubic Bezier) agar grafik tren suhu mengalir mulus.
@@ -31,7 +30,7 @@ function buildSmoothCurvePath(coords, minY, maxY) {
 
 export function TempChart({
   thresholds,
-  historyData = INITIAL_TEMP_HISTORY,
+  historyData = { '1h': [], '24h': [], '7d': [] },
   variant = 'default',
   onOpenFull
 }) {

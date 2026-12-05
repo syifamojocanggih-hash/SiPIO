@@ -111,6 +111,8 @@ start_time = time.time()
 mqtt_connected = False
 has_real_telemetry = False
 esp_last_seen_ms: int = 0
+cam_last_seen_ms: int = 0
+pending_camera_capture: Optional[dict] = None
 last_feed_epoch_s: float = 0.0  # Merekam epoch pemberian pakan terakhir untuk validasi jeda 30 menit
 main_event_loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -377,12 +379,17 @@ async def periodic_telemetry_loop():
         try:
             now_ms = int(time.time() * 1000)
 
-            # Deteksi offline otomatis jika ESP tidak mengirim telemetri melebihi batas offline_after_s
+            # Deteksi offline otomatis jika ESP8266 atau ESP32-CAM tidak mengirim sinyal melebihi offline_after_s
+            timeout_ms = max(15, current_thresholds.offline_after_s) * 1000
             if current_telemetry.esp_online and esp_last_seen_ms > 0:
-                timeout_ms = max(15, current_thresholds.offline_after_s) * 1000
                 if (now_ms - esp_last_seen_ms) > timeout_ms:
                     current_telemetry.esp_online = False
                     logger.warning("ESP8266 tidak mengirim telemetri melewati batas waktu; ditandai offline.")
+
+            if current_telemetry.cam_online and cam_last_seen_ms > 0:
+                if (now_ms - cam_last_seen_ms) > timeout_ms:
+                    current_telemetry.cam_online = False
+                    logger.warning("ESP32-CAM tidak mengirim heartbeat melewati batas waktu; ditandai offline.")
 
             # Broadcast status terkini ke semua WebSocket dashboard yang aktif
             await ws_manager.broadcast({
@@ -562,7 +569,7 @@ def get_telemetry(
 
 @app.get("/api/telemetry/history")
 def get_telemetry_history(
-    range: Optional[str] = Query("all", description="Rentang waktu: '1h', '24h', '7d', atau 'all'"),
+    time_range: Optional[str] = Query("all", alias="range", description="Rentang waktu: '1h', '24h', '7d', atau 'all'"),
     db: Session = Depends(get_db)
 ):
     """Mengembalikan riwayat tren suhu air DS18B20 dari database MySQL/SQLite untuk grafik dashboard"""
@@ -628,8 +635,8 @@ def get_telemetry_history(
         "7d": data_7d
     }
 
-    if range and range in response_payload:
-        return response_payload[range]
+    if time_range and time_range in response_payload:
+        return response_payload[time_range]
     return response_payload
 
 @app.post("/api/feed")
@@ -762,19 +769,33 @@ def reset_feed_cooldown():
 # -------------------------------------------------------------
 # ESP32-CAM Snapshot Endpoints
 # -------------------------------------------------------------
-def cleanup_old_snapshots():
-    """Pembersihan otomatis snapshot lama (> 7 hari) agar disk tidak penuh (PRD B-12)"""
+def cleanup_old_snapshots(max_per_area: int = 1):
+    """Pembersihan otomatis snapshot lama (batasi maksimal 1 arsip terbaru per area agar tidak menumpuk)"""
     try:
         seven_days_ago_s = time.time() - (7 * 86400)
         for folder in [FRONTEND_CAMERA_DIR, BACKEND_STATIC_CAMERA_DIR]:
-            if folder.exists():
-                for p in folder.glob("*.jpg"):
-                    if p.name not in ["pond_latest.jpg", "hopper_latest.jpg"]:
-                        if p.stat().st_mtime < seven_days_ago_s:
-                            p.unlink(missing_ok=True)
-                            logger.info(f"Snapshot lama dihapus: {p.name}")
+            if not folder.exists():
+                continue
+            for p in folder.glob("*.jpg"):
+                if p.name not in ["pond_latest.jpg", "hopper_latest.jpg"]:
+                    if p.stat().st_mtime < seven_days_ago_s:
+                        p.unlink(missing_ok=True)
+                        logger.info(f"Snapshot lama dihapus: {p.name}")
+
+            for prefix in ["pond_", "hopper_"]:
+                archives = sorted(
+                    [
+                        p for p in folder.glob(f"{prefix}*.jpg")
+                        if p.name not in ["pond_latest.jpg", "hopper_latest.jpg"]
+                    ],
+                    key=lambda item: item.stat().st_mtime,
+                    reverse=True
+                )
+                for stale in archives[max_per_area:]:
+                    stale.unlink(missing_ok=True)
     except Exception as e:
         logger.warning(f"Gagal membersihkan snapshot lama: {e}")
+
 
 @app.post("/api/camera/upload")
 async def upload_camera_image(
@@ -784,7 +805,7 @@ async def upload_camera_image(
 ):
     """
     Menerima unggahan foto snapshot dari ESP32-CAM secara periodik atau on-demand.
-    Menyimpan foto terbaru, mencatat ke tabel camera_snapshots (PRD B-10 & 13.1), dan broadcast WebSocket.
+    Menyimpan foto terbaru + arsip unik, mencatat ke tabel camera_snapshots (PRD B-10 & 13.1), dan broadcast WebSocket.
     """
     allowed_exts = (".jpg", ".jpeg", ".png")
     is_valid_type = (file.content_type in ["image/jpeg", "image/jpg", "image/png"]) or any(
@@ -798,6 +819,9 @@ async def upload_camera_image(
 
     area_clean = "hopper" if "hopper" in area.lower() else "kolam"
     target_filename = "hopper_latest.jpg" if area_clean == "hopper" else "pond_latest.jpg"
+    now_ms = int(time.time() * 1000)
+    archive_prefix = "hopper" if area_clean == "hopper" else "pond"
+    archive_filename = f"{archive_prefix}_{now_ms}.jpg"
 
     contents = await file.read()
     if len(contents) == 0:
@@ -806,26 +830,34 @@ async def upload_camera_image(
             detail="File foto kosong (0 bytes)."
         )
 
-    # Simpan ke frontend/public/camera/
+    # Simpan foto live terbaru & salinan arsip unik ke frontend/public/camera/
     dest_frontend = FRONTEND_CAMERA_DIR / target_filename
     with open(dest_frontend, "wb") as f:
         f.write(contents)
 
+    dest_archive_frontend = FRONTEND_CAMERA_DIR / archive_filename
+    with open(dest_archive_frontend, "wb") as f:
+        f.write(contents)
+
     # Salin ke backend/static/camera/ sebagai arsip
     dest_backend = BACKEND_STATIC_CAMERA_DIR / target_filename
+    dest_archive_backend = BACKEND_STATIC_CAMERA_DIR / archive_filename
     try:
         with open(dest_backend, "wb") as f:
+            f.write(contents)
+        with open(dest_archive_backend, "wb") as f:
             f.write(contents)
     except Exception as e:
         logger.warning(f"Gagal menyalin foto ke arsip backend: {e}")
 
-    # Catat ke tabel camera_snapshots (PRD Section 13.1 & B-10)
+    # Simpan hanya 1 riwayat terbaru per area di tabel camera_snapshots agar tidak menumpuk
     try:
+        db.query(CameraSnapshotModel).filter(CameraSnapshotModel.area == area_clean).delete(synchronize_session=False)
         snap = CameraSnapshotModel(
             device_id="feeder01",
             ts=time.strftime("%Y-%m-%d %H:%M:%S"),
             area=area_clean,
-            image_path=f"/camera/{target_filename}",
+            image_path=f"/camera/{archive_filename}",
             size_bytes=len(contents)
         )
         db.add(snap)
@@ -833,14 +865,16 @@ async def upload_camera_image(
     except Exception as db_err:
         logger.warning(f"Gagal mencatat snapshot ke DB: {db_err}")
 
-    # Jalankan pembersihan berkala (PRD B-12)
-    cleanup_old_snapshots()
+    # Jalankan pembersihan berkala (simpan maks 1 arsip per area)
+    cleanup_old_snapshots(max_per_area=1)
 
     # Set status modul kamera online
+    global cam_last_seen_ms
     current_telemetry.cam_online = True
-    now_ms = int(time.time() * 1000)
+    cam_last_seen_ms = now_ms
     time_str = time.strftime("%H:%M WIB")
     img_url = f"/camera/{target_filename}?t={now_ms}"
+    history_url = f"/camera/{archive_filename}"
 
     # Siarkan event foto baru via WebSocket ke seluruh dashboard client
     await ws_manager.broadcast({
@@ -849,6 +883,7 @@ async def upload_camera_image(
             "area": area_clean,
             "filename": target_filename,
             "url": img_url,
+            "history_url": history_url,
             "size_bytes": len(contents),
             "timestamp": now_ms,
             "timestamp_str": time_str
@@ -864,6 +899,7 @@ async def upload_camera_image(
             "area": area_clean,
             "filename": target_filename,
             "url": img_url,
+            "history_url": history_url,
             "size_bytes": len(contents),
             "timestamp_str": time_str
         }
@@ -910,6 +946,149 @@ def get_latest_camera_status(area: Optional[str] = Query(None, description="Filt
         "kolam": get_info(kolam_path, "kolam", "Area Permukaan Kolam Ikan"),
         "hopper": get_info(hopper_path, "hopper", "Wadah Pakan Pelet (Hopper)")
     }
+
+
+class CameraCaptureRequest(BaseModel):
+    area: str = Field("kolam")
+    flash: bool = Field(False)
+
+
+@app.post("/api/camera/capture")
+async def request_camera_capture(req: CameraCaptureRequest):
+    """Menerima perintah jepret dari Web Dashboard untuk diteruskan ke ESP32-CAM"""
+    global pending_camera_capture
+    area_clean = "hopper" if "hopper" in req.area.lower() else "kolam"
+    now_ms = int(time.time() * 1000)
+    pending_camera_capture = {
+        "id": now_ms,
+        "area": area_clean,
+        "flash": bool(req.flash),
+        "requested_at": now_ms
+    }
+
+    if mqtt_connected:
+        mqtt_client.publish(
+            "fish/feeder01/cam/cmd",
+            json.dumps({"action": "capture", "area": area_clean, "flash": bool(req.flash)}),
+            qos=1
+        )
+
+    logger.info(f"Perintah jepret kamera diterima dari Web (area={area_clean}, flash={req.flash})")
+    return {
+        "success": True,
+        "cam_online": current_telemetry.cam_online,
+        "area": area_clean,
+        "message": "Perintah jepret dikirim ke ESP32-CAM"
+    }
+
+
+@app.get("/api/camera/poll")
+async def poll_camera_command():
+    """Endpoint polling ringan untuk ESP32-CAM (heartbeat online + ambil perintah jepret)"""
+    global cam_last_seen_ms, pending_camera_capture
+    now_ms = int(time.time() * 1000)
+    was_offline = not current_telemetry.cam_online
+    current_telemetry.cam_online = True
+    cam_last_seen_ms = now_ms
+
+    if was_offline:
+        await ws_manager.broadcast({
+            "type": "telemetry",
+            "data": current_telemetry.model_dump(),
+            "mqtt_connected": mqtt_connected,
+            "has_real_telemetry": has_real_telemetry
+        })
+
+    if pending_camera_capture:
+        age_ms = now_ms - int(pending_camera_capture.get("requested_at", 0))
+        cmd = pending_camera_capture
+        pending_camera_capture = None
+        if age_ms <= 30000:
+            return {
+                "capture": True,
+                "area": cmd.get("area", "kolam"),
+                "flash": bool(cmd.get("flash", False))
+            }
+
+    return {"capture": False}
+
+
+@app.get("/api/camera/history")
+def get_camera_history(
+    area: Optional[str] = Query(None, description="Filter area: 'kolam' atau 'hopper'"),
+    limit: int = Query(12, ge=1, le=50),
+    db: Session = Depends(get_db)
+):
+    """Mengembalikan riwayat tangkapan foto ESP32-CAM dari database"""
+    q = db.query(CameraSnapshotModel)
+    if area:
+        area_clean = "hopper" if "hopper" in area.lower() else "kolam"
+        q = q.filter(CameraSnapshotModel.area == area_clean)
+
+    rows = q.order_by(CameraSnapshotModel.id.desc()).limit(limit).all()
+    items = []
+    for row in rows:
+        path_str = row.image_path or ""
+        filename = Path(path_str).name
+        if not filename:
+            continue
+        file_on_disk = FRONTEND_CAMERA_DIR / filename
+        if not file_on_disk.exists():
+            continue
+        try:
+            ts_struct = time.strptime(row.ts, "%Y-%m-%d %H:%M:%S")
+            ts_ms = int(time.mktime(ts_struct) * 1000)
+        except Exception:
+            ts_ms = int(file_on_disk.stat().st_mtime * 1000)
+
+        items.append({
+            "id": row.id,
+            "area": row.area,
+            "src": f"/camera/{filename}",
+            "label": "Live Upload",
+            "timestamp": ts_ms,
+            "size_bytes": row.size_bytes
+        })
+    return items
+
+
+@app.delete("/api/camera/history")
+def clear_camera_history(
+    area: Optional[str] = Query(None, description="Filter area: 'kolam' atau 'hopper'"),
+    db: Session = Depends(get_db)
+):
+    """Menghapus riwayat snapshot kamera dari database (dan arsip non-latest)"""
+    q = db.query(CameraSnapshotModel)
+    if area:
+        area_clean = "hopper" if "hopper" in area.lower() else "kolam"
+        q = q.filter(CameraSnapshotModel.area == area_clean)
+
+    rows = q.all()
+    for row in rows:
+        filename = Path(row.image_path or "").name
+        if filename and filename not in ["pond_latest.jpg", "hopper_latest.jpg"]:
+            for folder in [FRONTEND_CAMERA_DIR, BACKEND_STATIC_CAMERA_DIR]:
+                (folder / filename).unlink(missing_ok=True)
+    deleted_count = q.delete(synchronize_session=False)
+    db.commit()
+    return {"success": True, "deleted": deleted_count}
+
+
+@app.delete("/api/camera/history/{snap_id}")
+def delete_camera_snapshot(snap_id: int, db: Session = Depends(get_db)):
+    """Menghapus satu entri riwayat snapshot kamera berdasarkan ID"""
+    row = db.query(CameraSnapshotModel).filter(CameraSnapshotModel.id == snap_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Snapshot tidak ditemukan")
+
+    filename = Path(row.image_path or "").name
+    if filename and filename not in ["pond_latest.jpg", "hopper_latest.jpg"]:
+        for folder in [FRONTEND_CAMERA_DIR, BACKEND_STATIC_CAMERA_DIR]:
+            (folder / filename).unlink(missing_ok=True)
+
+    db.delete(row)
+    db.commit()
+    return {"success": True, "id": snap_id}
 
 @app.get("/api/schedules", response_model=List[ScheduleItem])
 def get_schedules(db: Session = Depends(get_db)):

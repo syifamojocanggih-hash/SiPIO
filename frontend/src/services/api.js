@@ -149,9 +149,30 @@ export const api = {
     return fetchJson(`/telemetry/history?range=${encodeURIComponent(range)}`)
   },
 
-  // 8. Camera Status & Upload (ESP32-CAM)
+  // 8. Camera Status, History & Upload (ESP32-CAM)
   async getCameraStatus() {
     return fetchJson('/camera/latest')
+  },
+
+  async getCameraHistory(area = null) {
+    const query = area ? `?area=${encodeURIComponent(area)}` : ''
+    return fetchJson(`/camera/history${query}`)
+  },
+
+  async clearCameraHistory(area = null) {
+    const query = area ? `?area=${encodeURIComponent(area)}` : ''
+    return fetchJson(`/camera/history${query}`, { method: 'DELETE' })
+  },
+
+  async deleteCameraSnapshot(id) {
+    return fetchJson(`/camera/history/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  async triggerCameraCapture(area = 'kolam', flash = false) {
+    return fetchJson('/camera/capture', {
+      method: 'POST',
+      body: JSON.stringify({ area, flash })
+    })
   },
 
   async uploadCameraPhoto(file, area = 'kolam') {

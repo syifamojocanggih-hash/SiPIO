@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Camera,
   CameraOff,
@@ -10,9 +10,13 @@ import {
   Download,
   Lightbulb,
   Clock,
-  History
+  History,
+  ArrowRight,
+  CheckCircle2,
+  AlertTriangle
 } from 'lucide-react'
 import { formatShortDateTime } from '../utils/formatters'
+import { api } from '../services/api'
 
 export function CameraMonitor({
   camStatus,
@@ -21,6 +25,7 @@ export function CameraMonitor({
   onRefillHopper,
   snapshotHistory = [],
   onCaptureSnapshot,
+  onOpenHistory,
   triggerHaptic
 }) {
   const [activeArea, setActiveArea] = useState('kolam') // 'kolam' | 'hopper'
@@ -35,16 +40,42 @@ export function CameraMonitor({
   const [nextRefreshIn, setNextRefreshIn] = useState(0)
   const [isFlashOn, setIsFlashOn] = useState(false)
 
-  // Mode pratinjau riwayat thumbnail
+  // Mode pratinjau riwayat & status jepret
   const [selectedSnapshot, setSelectedSnapshot] = useState(null)
+  const [captureNotice, setCaptureNotice] = useState(null)
+  const refreshTimerRef = useRef(null)
+  const noticeTimerRef = useRef(null)
+
+  const filteredHistoryCount = snapshotHistory.filter(
+    (snap) => (snap?.area || 'kolam') === activeArea
+  ).length
 
   useEffect(() => {
     if (cameraUpdate && cameraUpdate.timestamp_str) {
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current)
+        refreshTimerRef.current = null
+      }
       setLastUpdated(cameraUpdate.timestamp_str)
       setCacheBuster(cameraUpdate.timestamp || Date.now())
       setImgError(false)
+      setIsRefreshing((wasRefreshing) => {
+        if (wasRefreshing) {
+          setCaptureNotice({ type: 'success', text: 'Foto baru berhasil dijepret dari ESP32-CAM!' })
+          clearTimeout(noticeTimerRef.current)
+          noticeTimerRef.current = setTimeout(() => setCaptureNotice(null), 3500)
+        }
+        return false
+      })
     }
   }, [cameraUpdate])
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!showFullView) return
@@ -57,18 +88,34 @@ export function CameraMonitor({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [showFullView])
 
-  const triggerRefreshCapture = (label = 'Manual') => {
+  const triggerRefreshCapture = async (label = 'Manual') => {
     if (triggerHaptic) triggerHaptic(25)
     setSelectedSnapshot(null)
     setIsRefreshing(true)
     setImgError(false)
-    setTimeout(() => {
+    clearTimeout(noticeTimerRef.current)
+    setCaptureNotice({ type: 'info', text: 'Mengirim perintah jepret ke ESP32-CAM...' })
+
+    try {
+      await api.triggerCameraCapture(activeArea, isFlashOn)
+    } catch {
+      // Abaikan jika backend offline
+    }
+
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+    refreshTimerRef.current = setTimeout(() => {
       const ts = Date.now()
-      const timeLabel = formatShortDateTime(ts)
-      setLastUpdated(timeLabel)
+      setLastUpdated((prev) => (prev === 'Terbaru' ? formatShortDateTime(ts) : prev))
       setCacheBuster(ts)
       setIsRefreshing(false)
-      if (onCaptureSnapshot) {
+      setCaptureNotice({
+        type: 'warning',
+        text: 'Kamera belum merespons dalam 7 detik. Pastikan ESP32-CAM aktif & terhubung Wi-Fi.'
+      })
+      clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = setTimeout(() => setCaptureNotice(null), 5000)
+
+      if (!camStatus?.online && onCaptureSnapshot) {
         const srcBase = activeArea === 'kolam' ? '/camera/pond_latest.jpg' : '/camera/hopper_latest.jpg'
         onCaptureSnapshot({
           area: activeArea,
@@ -77,7 +124,7 @@ export function CameraMonitor({
           timestamp: ts
         })
       }
-    }, 550)
+    }, 7000)
   }
 
   // Timer Auto-Refresh berkala
@@ -177,20 +224,34 @@ export function CameraMonitor({
             <span>Unduh</span>
           </button>
 
-          {/* Perbarui Foto */}
+          {/* Jepret Foto Langsung dari ESP32-CAM */}
           <button
             type="button"
             id="btn-camera-refresh"
-            className="camera-btn"
+            className="camera-btn primary-capture"
             onClick={() => triggerRefreshCapture('Manual')}
             disabled={isRefreshing}
-            aria-label="Ambil snapshot foto terbaru"
+            aria-label="Jepret foto terbaru dari ESP32-CAM sekarang"
+            title="Minta ESP32-CAM mengambil foto sekarang"
           >
-            <RefreshCw size={14} className={isRefreshing ? 'spin-anim' : ''} />
-            <span>{isRefreshing ? 'Memuat...' : 'Perbarui'}</span>
+            {isRefreshing ? <RefreshCw size={15} className="spin-anim" /> : <Camera size={15} />}
+            <span>{isRefreshing ? 'Menjepret...' : 'Jepret Foto'}</span>
           </button>
         </div>
       </div>
+
+      {captureNotice && (
+        <div className={`cam-capture-notice ${captureNotice.type}`} role="status" aria-live="polite">
+          {captureNotice.type === 'success' ? (
+            <CheckCircle2 size={15} />
+          ) : captureNotice.type === 'warning' ? (
+            <AlertTriangle size={15} />
+          ) : (
+            <RefreshCw size={15} className="spin-anim" />
+          )}
+          <span>{captureNotice.text}</span>
+        </div>
+      )}
 
       {/* Tabs Area */}
       <div className="camera-nav-tabs" role="tablist">
@@ -326,51 +387,49 @@ export function CameraMonitor({
         </div>
       </div>
 
-      {/* Strip Galeri Riwayat Tangkapan (Perbandingan Foto) */}
+      {/* Tautan ke Halaman Khusus Riwayat Tangkapan */}
       <div className="cam-history-strip">
         <div className="cam-history-header">
-          <History size={14} className="text-cyan" />
-          <span>Riwayat Tangkapan ({snapshotHistory.length})</span>
-        </div>
-
-        {snapshotHistory.length === 0 ? (
-          <p className="cam-history-empty">
-            Belum ada riwayat perbandingan. Klik "Perbarui" atau "Beri Pakan &amp; Pantau" untuk menyimpan foto pembanding.
-          </p>
-        ) : (
-          <div className="cam-thumb-list">
-            {snapshotHistory.map((snap) => {
-              const isSelected = selectedSnapshot?.id === snap.id
-              return (
-                <button
-                  key={snap.id}
-                  type="button"
-                  className={`cam-thumb-card ${isSelected ? 'selected' : ''}`}
-                  onClick={() => {
-                    setSelectedSnapshot(isSelected ? null : snap)
-                    setImgError(false)
-                  }}
-                >
-                  <img src={snap.src} alt={snap.label} className="cam-thumb-img" />
-                  <div className="cam-thumb-meta">
-                    <span className="cam-thumb-label">{snap.label}</span>
-                    <span className="cam-thumb-time">{formatShortDateTime(snap.timestamp)}</span>
-                  </div>
-                </button>
-              )
-            })}
+          <div className="cam-history-title-group">
+            <History size={14} className="text-cyan" />
+            <span>
+              Riwayat {activeArea === 'kolam' ? 'Akuarium' : 'Hopper'} ({filteredHistoryCount})
+            </span>
           </div>
-        )}
+
+          {onOpenHistory && (
+            <button
+              type="button"
+              className="cam-history-btn"
+              onClick={() => {
+                if (triggerHaptic) triggerHaptic(20)
+                onOpenHistory()
+              }}
+            >
+              <span>Buka Riwayat Foto</span>
+              <ArrowRight size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Fullscreen Modal View */}
+      {/* Fullscreen / Detail Modal View (Tampilan luas & detail tersortir rapi) */}
       {showFullView && (
-        <div className="modal-backdrop" onClick={() => setShowFullView(false)} role="dialog" aria-modal="true" aria-label="Snapshot kamera layar penuh">
-          <div className="modal-box" style={{ maxWidth: '840px' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" onClick={() => setShowFullView(false)} role="dialog" aria-modal="true" aria-label="Detail snapshot kamera">
+          <div className="modal-box cam-detail-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3 style={{ fontSize: '1rem', fontWeight: '700' }}>
-                Snapshot {activeArea === 'kolam' ? 'Permukaan Akuarium' : 'Wadah Hopper'}
-              </h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <h3 style={{ fontSize: '1rem', fontWeight: '700', margin: 0 }}>
+                  {activeArea === 'kolam' ? 'Area Permukaan Akuarium' : 'Wadah Pakan (Hopper)'}
+                </h3>
+                <span className="cam-time-pill">
+                  <Clock size={12} />
+                  <span>{selectedSnapshot ? formatShortDateTime(selectedSnapshot.timestamp) : lastUpdated}</span>
+                </span>
+                <span className="cam-time-pill">
+                  {selectedSnapshot ? selectedSnapshot.label : 'Tangkapan Terbaru'}
+                </span>
+              </div>
               <button
                 type="button"
                 id="btn-close-camera-zoom"
@@ -381,15 +440,12 @@ export function CameraMonitor({
                 <X size={18} />
               </button>
             </div>
-            <div style={{ padding: '12px' }}>
+            <div className="cam-detail-body">
               <img
                 src={displayedSrc}
-                alt="Fullscreen snapshot"
-                style={{ width: '100%', borderRadius: '8px', display: 'block' }}
+                alt="Detail snapshot kamera luas"
+                className="cam-detail-img"
               />
-              <p style={{ marginTop: '10px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Waktu pengambilan: {selectedSnapshot ? formatShortDateTime(selectedSnapshot.timestamp) : lastUpdated}.
-              </p>
             </div>
           </div>
         </div>

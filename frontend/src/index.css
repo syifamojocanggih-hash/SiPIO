@@ -1291,7 +1291,8 @@ a:focus-visible {
 .camera-viewport {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 4 / 3;
+  max-height: 540px;
   border-radius: var(--radius-md);
   overflow: hidden;
   background-color: #020617;
@@ -1301,7 +1302,7 @@ a:focus-visible {
 .camera-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
   transition: filter var(--transition-normal);
 }
@@ -5554,6 +5555,51 @@ input:checked + .slider:before {
   color: var(--status-amber);
 }
 
+.camera-btn.primary-capture {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+.camera-btn.primary-capture:hover:not(:disabled) {
+  background-color: var(--accent-primary);
+  opacity: 0.92;
+  color: #ffffff;
+}
+
+.camera-btn.primary-capture:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.cam-capture-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.cam-capture-notice.info {
+  background-color: var(--accent-blue-soft);
+  border: 1px solid rgba(2, 132, 199, 0.3);
+  color: var(--accent-primary);
+}
+
+.cam-capture-notice.success {
+  background-color: var(--status-emerald-bg);
+  border: 1px solid var(--status-emerald-border);
+  color: var(--status-emerald);
+}
+
+.cam-capture-notice.warning {
+  background-color: var(--status-amber-bg);
+  border: 1px solid var(--status-amber-border);
+  color: var(--status-amber);
+}
+
 .cam-back-live-btn {
   position: absolute;
   top: 12px;
@@ -5602,10 +5648,45 @@ input:checked + .slider:before {
 .cam-history-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 0.8rem;
   font-weight: 700;
   color: var(--text-main);
+}
+
+.cam-history-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cam-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cam-history-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-card-subtle);
+  color: var(--text-main);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.cam-history-btn:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
 }
 
 .cam-history-empty {
@@ -5614,14 +5695,17 @@ input:checked + .slider:before {
 }
 
 .cam-thumb-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  display: flex;
+  flex-direction: row;
   gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
 }
 
 .cam-thumb-card {
   display: flex;
   flex-direction: column;
+  flex: 0 0 156px;
   padding: 0;
   overflow: hidden;
   border-radius: var(--radius-sm);
@@ -5630,6 +5714,104 @@ input:checked + .slider:before {
   text-align: left;
   cursor: pointer;
   transition: border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.cam-detail-modal {
+  max-width: min(95vw, 1140px);
+  width: 100%;
+}
+
+.cam-detail-body {
+  padding: 12px;
+  background-color: #020617;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.cam-detail-img {
+  width: 100%;
+  max-height: 76vh;
+  object-fit: contain;
+  border-radius: 8px;
+  display: block;
+}
+
+/* Halaman Khusus Riwayat Tangkapan Kamera */
+.cam-history-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  text-align: center;
+}
+
+.cam-history-page-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.cam-history-card {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.cam-history-media-btn {
+  border: none;
+  padding: 0;
+  background-color: #020617;
+  cursor: pointer;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  display: block;
+}
+
+.cam-history-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  transition: transform var(--transition-fast);
+}
+
+.cam-history-media-btn:hover .cam-history-card-img {
+  transform: scale(1.02);
+}
+
+.cam-history-card-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cam-history-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--text-main);
+}
+
+.cam-history-card-time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+}
+
+.cam-history-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 .cam-thumb-card:hover {

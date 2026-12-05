@@ -42,10 +42,10 @@ export function FeederPage({
     return () => clearInterval(timer)
   }, [])
 
-  // Hitung jadwal aktif untuk hari ini dan berapa yang sudah terlaksana
+  // Hitung jadwal aktif untuk hari ini, progres terlaksana, dan jadwal berikutnya
   const scheduleTodayStats = useMemo(() => {
     if (!Array.isArray(schedules) || schedules.length === 0) {
-      return { totalToday: 0, completedToday: 0, isAllDone: false }
+      return { totalToday: 0, completedToday: 0, isAllDone: false, nextTime: null }
     }
 
     const currentMinutes = now.getHours() * 60 + now.getMinutes()
@@ -54,14 +54,20 @@ export function FeederPage({
     const currentDayName = dayNames[currentDayIdx]
     const isWeekend = currentDayIdx === 0 || currentDayIdx === 6
 
-    const activeToday = schedules.filter((s) => {
-      if (!s.enabled) return false
-      const daysStr = (s.days || 'Setiap Hari').toLowerCase()
-      if (daysStr.includes('setiap hari') || daysStr.includes('daily') || daysStr.includes('all')) return true
-      if (daysStr.includes('akhir pekan') || daysStr.includes('weekend')) return isWeekend
-      if (daysStr.includes('hari kerja') || daysStr.includes('weekday')) return !isWeekend
-      return daysStr.includes(currentDayName)
-    })
+    const activeToday = schedules
+      .filter((s) => {
+        if (!s.enabled) return false
+        const daysStr = (s.days || 'Setiap Hari').toLowerCase()
+        if (daysStr.includes('setiap hari') || daysStr.includes('daily') || daysStr.includes('all')) return true
+        if (daysStr.includes('akhir pekan') || daysStr.includes('weekend')) return isWeekend
+        if (daysStr.includes('hari kerja') || daysStr.includes('weekday')) return !isWeekend
+        return daysStr.includes(currentDayName)
+      })
+      .sort((a, b) => {
+        const [ah, am] = String(a.time || '00:00').split(':').map(Number)
+        const [bh, bm] = String(b.time || '00:00').split(':').map(Number)
+        return ((ah || 0) * 60 + (am || 0)) - ((bh || 0) * 60 + (bm || 0))
+      })
 
     const completedToday = activeToday.filter((s) => {
       const [h, m] = String(s.time || '00:00').split(':').map(Number)
@@ -69,13 +75,20 @@ export function FeederPage({
       return currentMinutes >= schMinutes
     }).length
 
+    const nextSchedule = activeToday.find((s) => {
+      const [h, m] = String(s.time || '00:00').split(':').map(Number)
+      const schMinutes = (h || 0) * 60 + (m || 0)
+      return currentMinutes < schMinutes
+    })
+
     const totalToday = activeToday.length
     const isAllDone = totalToday > 0 && completedToday >= totalToday
 
     return {
       totalToday,
       completedToday,
-      isAllDone
+      isAllDone,
+      nextTime: nextSchedule ? nextSchedule.time : null
     }
   }, [schedules, now])
 

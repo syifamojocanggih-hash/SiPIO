@@ -5,19 +5,14 @@ import { PWAInstallModal } from './components/PWAInstallModal'
 import { OverviewPage } from './pages/OverviewPage'
 import { FeederPage } from './pages/FeederPage'
 import { CameraPage } from './pages/CameraPage'
+import { CameraHistoryPage } from './pages/CameraHistoryPage'
 import { TempPage } from './pages/TempPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { AuthPage } from './pages/AuthPage'
 import { usePWA } from './hooks/usePWA'
 import { useIoTConnection } from './hooks/useIoTConnection'
 import { api, getAuthToken, setAuthToken, clearAuthToken } from './services/api'
-import {
-  INITIAL_TELEMETRY,
-  INITIAL_THRESHOLDS,
-  INITIAL_SCHEDULES,
-  INITIAL_FEED_LOGS,
-  INITIAL_TEMP_HISTORY
-} from './data/mockIoT'
+import { INITIAL_THRESHOLDS } from './data/mockIoT'
 
 import { parseFeedLogTimestamp, sortSchedulesByTime, durationToGrams } from './utils/formatters'
 import {
@@ -26,6 +21,21 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserNotification
 } from './utils/notifications'
+
+const EMPTY_TELEMETRY = {
+  temp: 0,
+  level_ok: true,
+  rssi: 0,
+  esp_online: false,
+  cam_online: false,
+  timestamp: 0
+}
+
+const EMPTY_TEMP_HISTORY = {
+  '1h': [],
+  '24h': [],
+  '7d': []
+}
 
 function readStoredJson(key, fallback) {
   try {
@@ -118,8 +128,8 @@ export default function App() {
     online: false
   })
 
-  // Telemetry (PRD Section 11 & 13)
-  const [telemetry, setTelemetry] = useState(INITIAL_TELEMETRY)
+  // Telemetry (PRD Section 11 & 13) - dimulai kosong hingga menerima data nyata dari backend/ESP
+  const [telemetry, setTelemetry] = useState(EMPTY_TELEMETRY)
 
   // System Thresholds (PRD Section 13.1) with localStorage caching
   const [thresholds, setThresholds] = useState(() =>
@@ -134,7 +144,7 @@ export default function App() {
 
   // Schedules (PRD Section 13 & D-04) with localStorage caching, sorted chronologically
   const [schedules, setSchedules] = useState(() =>
-    sortSchedulesByTime(readStoredJson('sipio_schedules', INITIAL_SCHEDULES))
+    sortSchedulesByTime(readStoredJson('sipio_schedules', []))
   )
 
   // Persist schedules to localStorage whenever they change (termasuk saat kosong)
@@ -148,7 +158,7 @@ export default function App() {
 
   // Feed Logs (PRD Section 13 & D-05) with localStorage caching
   const [feedLogs, setFeedLogs] = useState(() =>
-    readStoredJson('sipio_feed_logs', INITIAL_FEED_LOGS)
+    readStoredJson('sipio_feed_logs', [])
   )
 
   // Persist feedLogs to localStorage whenever they change
@@ -161,7 +171,7 @@ export default function App() {
   }, [feedLogs])
 
   // Temperature Historical Dataset (D-02)
-  const [tempHistory, setTempHistory] = useState(INITIAL_TEMP_HISTORY)
+  const [tempHistory, setTempHistory] = useState(EMPTY_TEMP_HISTORY)
 
   // Mode Liburan Akuarium (Vacation Safe Mode)
   const [vacationMode, setVacationMode] = useState(() =>
@@ -212,10 +222,20 @@ export default function App() {
     } catch {}
   }, [aquariumCare])
 
-  // Riwayat Galeri Snapshot Kamera (Hanya diisi dari tangkapan nyata)
-  const [snapshotHistory, setSnapshotHistory] = useState(() =>
-    readStoredJson('sipio_snapshots', [])
-  )
+  // Riwayat Galeri Snapshot Kamera (Maksimal 1 foto terbaru per area agar tidak menumpuk)
+  const [snapshotHistory, setSnapshotHistory] = useState(() => {
+    const raw = readStoredJson('sipio_snapshots', [])
+    const deduped = []
+    const seenAreas = new Set()
+    for (const item of raw) {
+      if (!item || !item.src) continue
+      const areaKey = item.area || 'kolam'
+      if (seenAreas.has(areaKey)) continue
+      seenAreas.add(areaKey)
+      deduped.push(item)
+    }
+    return deduped.slice(0, 2)
+  })
 
   useEffect(() => {
     try {
@@ -314,15 +334,33 @@ export default function App() {
   }, [])
 
   const handleCaptureSnapshot = useCallback((snap) => {
+    const nowTs = snap.timestamp || Date.now()
+    const area = snap.area || 'kolam'
+    const label = snap.label || 'Snapshot'
     setSnapshotHistory((prev) => {
       const entry = {
-        id: snap.id || `${snap.area}-${snap.timestamp || Date.now()}`,
-        area: snap.area || 'kolam',
+        id: snap.id || `${area}-${nowTs}`,
+        area,
         src: snap.src,
-        label: snap.label || 'Snapshot',
-        timestamp: snap.timestamp || Date.now()
+        label,
+        timestamp: nowTs
       }
-      return [entry, ...prev].slice(0, 8)
+      const isDuplicate = prev.some((existing) =>
+        existing.id === entry.id ||
+        existing.src === entry.src ||
+        (existing.area === entry.area &&
+          existing.label === entry.label &&
+          Math.abs((existing.timestamp || 0) - entry.timestamp) < 3000)
+      )
+      if (isDuplicate) return prev
+
+      const nextAll = [entry, ...prev]
+      const areaCount = {}
+      return nextAll.filter((item) => {
+        const key = item.area || 'kolam'
+        areaCount[key] = (areaCount[key] || 0) + 1
+        return areaCount[key] <= 1
+      })
     })
   }, [])
 
@@ -446,10 +484,11 @@ export default function App() {
       return [feedEntry, ...prev]
     })
     if (feedEntry.result === 'done') {
-      const now = Date.now()
-      setLastFeedTimestamp(now)
+      const parsedFeedDate = parseFeedLogTimestamp(feedEntry.timestamp)
+      const feedEpoch = parsedFeedDate ? parsedFeedDate.getTime() : Date.now()
+      setLastFeedTimestamp(feedEpoch)
       try {
-        localStorage.setItem('sipio_last_feed_time', now.toString())
+        localStorage.setItem('sipio_last_feed_time', feedEpoch.toString())
       } catch {}
       consumeHopperGrams(feedEntry.duration_ms, feedEntry.id)
     }
@@ -477,7 +516,7 @@ export default function App() {
       const baseSrc = camData.area === 'hopper' ? '/camera/hopper_latest.jpg' : '/camera/pond_latest.jpg'
       handleCaptureSnapshot({
         area: camData.area,
-        src: `${baseSrc}?t=${ts}`,
+        src: camData.history_url || camData.url || `${baseSrc}?t=${ts}`,
         label: 'Live Upload',
         timestamp: ts
       })
@@ -491,6 +530,23 @@ export default function App() {
     onThresholdsUpdate: handleThresholdsUpdate,
     onCameraUpdate: handleCameraUpdate
   })
+
+  const handleClearSnapshotHistory = useCallback((area) => {
+    setSnapshotHistory((prev) => {
+      if (!area) return []
+      return prev.filter((item) => (item.area || 'kolam') !== area)
+    })
+    if (iotConnection?.backendOnline) {
+      api.clearCameraHistory(area).catch(() => {})
+    }
+  }, [iotConnection?.backendOnline])
+
+  const handleDeleteSnapshot = useCallback((id) => {
+    setSnapshotHistory((prev) => prev.filter((item) => item.id !== id))
+    if (iotConnection?.backendOnline && typeof id === 'number') {
+      api.deleteCameraSnapshot(id).catch(() => {})
+    }
+  }, [iotConnection?.backendOnline])
 
   const handleSaveThresholds = useCallback(async (newThresholds) => {
     setThresholds(newThresholds)
@@ -647,7 +703,7 @@ export default function App() {
       }
     }).catch(() => {})
 
-    // 3. Ambil log riwayat pakan nyata dari DB (termasuk array kosong agar dummy lama terhapus)
+    // 3. Ambil log riwayat pakan nyata dari DB (selalu sinkronkan lastFeedTimestamp agar konsisten di semua halaman)
     api.getLogs().then((logs) => {
       if (Array.isArray(logs)) {
         setFeedLogs(logs)
@@ -658,8 +714,17 @@ export default function App() {
         if (lastSuccess) {
           const parsed = parseFeedLogTimestamp(lastSuccess.timestamp)
           if (parsed) {
-            setLastFeedTimestamp((prev) => (prev > 0 ? prev : parsed.getTime()))
+            const ts = parsed.getTime()
+            setLastFeedTimestamp(ts)
+            try {
+              localStorage.setItem('sipio_last_feed_time', ts.toString())
+            } catch {}
           }
+        } else {
+          setLastFeedTimestamp(0)
+          try {
+            localStorage.removeItem('sipio_last_feed_time')
+          } catch {}
         }
       }
     }).catch(() => {})
@@ -668,6 +733,24 @@ export default function App() {
     api.getThresholds().then((th) => {
       if (th && th.temp_min !== undefined) {
         setThresholds(th)
+      }
+    }).catch(() => {})
+
+    // 5. Ambil status foto terbaru & riwayat tangkapan kamera nyata dari backend
+    api.getCameraStatus().then((camRes) => {
+      if (camRes?.kolam?.exists) {
+        setCameraUpdate((prev) => prev || {
+          area: 'kolam',
+          url: camRes.kolam.url,
+          timestamp_str: camRes.kolam.updated_at,
+          timestamp: Date.now()
+        })
+      }
+    }).catch(() => {})
+
+    api.getCameraHistory().then((items) => {
+      if (Array.isArray(items)) {
+        setSnapshotHistory(items)
       }
     }).catch(() => {})
 
@@ -773,26 +856,7 @@ export default function App() {
     })
   }
 
-  // Fallback subtle telemetry fluctuations when disconnected from WebSocket backend
-  useEffect(() => {
-    if (iotConnection.isConnected) return
-
-    const timer = setInterval(() => {
-      setTelemetry((prev) => {
-        const delta = (Math.random() - 0.5) * 0.15
-        const newTemp = Math.round((prev.temp + delta) * 10) / 10
-        return {
-          ...prev,
-          temp: Math.min(35, Math.max(22, newTemp)),
-          timestamp: Date.now()
-        }
-      })
-    }, 5000)
-
-    return () => clearInterval(timer)
-  }, [iotConnection.isConnected])
-
-  // Generate dynamic alerts based on conditions
+  // Generate dynamic alerts based on real sensor readings
   const activeAlerts = []
   
   if (!pwaState.isOnline && !dismissedAlertIds.includes('alert_pwa_offline')) {
@@ -813,7 +877,7 @@ export default function App() {
     })
   }
 
-  if ((telemetry.temp < thresholds.temp_min || telemetry.temp > thresholds.temp_max) && !dismissedAlertIds.includes('alert_temp_abnormal')) {
+  if (telemetry.temp > 0 && (telemetry.temp < thresholds.temp_min || telemetry.temp > thresholds.temp_max) && !dismissedAlertIds.includes('alert_temp_abnormal')) {
     activeAlerts.push({
       id: 'alert_temp_abnormal',
       type: 'warning',
@@ -935,14 +999,15 @@ export default function App() {
     return { success: true, local: true, log: newEntry }
   }
 
-  // Handler to reset all simulation data back to initial state
+  // Handler to reset local cache & re-sync state from backend
   const handleResetData = () => {
-    setTelemetry(INITIAL_TELEMETRY)
-    setEspStatus({ online: true, rssi: -61 })
-    setCamStatus({ online: true })
+    setTelemetry(EMPTY_TELEMETRY)
+    setEspStatus({ online: false, rssi: 0 })
+    setCamStatus({ online: false })
     setThresholds(INITIAL_THRESHOLDS)
-    setSchedules(INITIAL_SCHEDULES)
-    setFeedLogs(INITIAL_FEED_LOGS)
+    setSchedules([])
+    setFeedLogs([])
+    setTempHistory(EMPTY_TEMP_HISTORY)
     setHopperStock({ currentGrams: 120, capacityGrams: 200, lastRefillAt: null })
     setAquariumCare({ intervalDays: 7, lastWaterChangeAt: null, notes: [] })
     setSnapshotHistory([])
@@ -963,7 +1028,6 @@ export default function App() {
       localStorage.removeItem('sipio_snapshots')
       localStorage.removeItem('sipio_vacation_mode')
     } catch {}
-    setTempHistory(INITIAL_TEMP_HISTORY)
     setDismissedAlertIds([])
     handleResetCooldown()
     pwaState.triggerHaptic(50)
@@ -983,7 +1047,7 @@ export default function App() {
     <div className="app-layout">
       {/* Desktop Sidebar (visible on desktop >= 1024px) */}
       <DesktopSidebar
-        activeTab={activeTab}
+        activeTab={activeTab === 'camera-history' ? 'camera' : activeTab}
         onTabChange={setActiveTab}
         onOpenSettings={() => setActiveTab('settings')}
         theme={theme}
@@ -1067,6 +1131,16 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'camera-history' && (
+          <CameraHistoryPage
+            snapshotHistory={snapshotHistory}
+            onClearSnapshotHistory={handleClearSnapshotHistory}
+            onDeleteSnapshot={handleDeleteSnapshot}
+            onBack={() => setActiveTab('camera')}
+            triggerHaptic={pwaState.triggerHaptic}
+          />
+        )}
+
         {activeTab === 'temp' && (
           <TempPage
             telemetry={telemetry}
@@ -1111,7 +1185,7 @@ export default function App() {
 
       {/* 7. Mobile App PWA Bottom Navigation Bar */}
       <MobileBottomNav
-        activeTab={activeTab}
+        activeTab={activeTab === 'camera-history' ? 'camera' : activeTab}
         onTabChange={setActiveTab}
         onOpenSettings={() => setActiveTab('settings')}
         triggerHaptic={pwaState.triggerHaptic}

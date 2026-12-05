@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import {
   Camera,
-  Eye,
   Play,
   CheckCircle2,
   Thermometer,
@@ -12,6 +11,7 @@ import {
 } from 'lucide-react'
 import { CameraMonitor } from '../components/CameraMonitor'
 import { WaterClarityAnalyzer } from '../components/WaterClarityAnalyzer'
+import { api } from '../services/api'
 
 export function CameraPage({
   camStatus,
@@ -42,6 +42,7 @@ export function CameraPage({
     if (monitorCountdown <= 0) return
     const timer = setTimeout(() => {
       if (monitorCountdown === 1) {
+        api.triggerCameraCapture('kolam').catch(() => {})
         if (onCaptureSnapshot) {
           const ts = Date.now()
           onCaptureSnapshot({
@@ -149,6 +150,7 @@ export function CameraPage({
           onRefillHopper={onRefillHopper}
           snapshotHistory={snapshotHistory}
           onCaptureSnapshot={onCaptureSnapshot}
+          onOpenHistory={() => onNavigate && onNavigate('camera-history')}
           triggerHaptic={triggerHaptic}
         />
       </div>
@@ -158,128 +160,95 @@ export function CameraPage({
         onAddCareNote={onAddCareNote}
         onNavigateToWaterChange={handleNavigateToWaterChange}
         triggerHaptic={triggerHaptic}
-        cameraImageSrc="/camera/pond_latest.jpg"
+        cameraImageSrc={cameraUpdate?.url || '/camera/pond_latest.jpg'}
       />
 
-      {/* 4. Panduan Observasi & Panel Aksi Cepat Kamera */}
-      <div className="camera-guide-grid">
-        <div className="card guide-card">
-          <div className="guide-card-header">
-            <Eye size={18} className="text-cyan" />
-            <h3 className="guide-title">Panduan Observasi Visual Akuarium</h3>
-          </div>
-          <ul className="guide-list">
-            <li>
-              <CheckCircle2 size={16} className="text-emerald guide-icon" />
-              <div>
-                <strong>Aktivitas Permukaan Saat Pakan:</strong>
-                <p>Ikan sehat langsung menyambar pelet dalam 5-10 detik setelah pakan dijatuhkan.</p>
-              </div>
-            </li>
-            <li>
-              <CheckCircle2 size={16} className="text-emerald guide-icon" />
-              <div>
-                <strong>Kejernihan Air &amp; Endapan:</strong>
-                <p>Bila air keruh atau pelet tersisa mengendap, kurangi takaran pakan harian dan jadwalkan ganti air.</p>
-              </div>
-            </li>
-            <li>
-              <CheckCircle2 size={16} className="text-emerald guide-icon" />
-              <div>
-                <strong>Pemeriksaan Wadah Hopper:</strong>
-                <p>Gunakan tab "Wadah Pakan (Hopper)" untuk mengecek kondisi pelet kering serta sisa stok gram secara visual.</p>
-              </div>
-            </li>
-          </ul>
+      {/* 4. Panel Aksi Cepat & Catatan Kondisi Air (Disortir ringkas agar tampilan kamera lebih luas) */}
+      <div className="card guide-card">
+        <div className="guide-card-header">
+          <Play size={18} className="text-cyan" />
+          <h3 className="guide-title">Pantau Respons Makan &amp; Kondisi Air</h3>
         </div>
 
-        {/* Kartu Interaktif Pengganti Brosur Spesifikasi Statis */}
-        <div className="card guide-card">
-          <div className="guide-card-header">
-            <Play size={18} className="text-cyan" />
-            <h3 className="guide-title">Pantau Respons Makan &amp; Kondisi Air</h3>
+        {/* Strip Mini Telemetri Akuarium Saat Ini */}
+        <div className="cam-mini-telemetry">
+          <div className="cam-mini-pill">
+            <Thermometer size={14} className="text-cyan" />
+            <span>Suhu: <strong>{telemetry?.temp > 0 ? `${telemetry.temp.toFixed(1)}°C` : '--.-°C'}</strong></span>
           </div>
-
-          {/* Strip Mini Telemetri Akuarium Saat Ini */}
-          <div className="cam-mini-telemetry">
-            <div className="cam-mini-pill">
-              <Thermometer size={14} className="text-cyan" />
-              <span>Suhu: <strong>{telemetry?.temp?.toFixed(1) ?? '28.4'}°C</strong></span>
-            </div>
-            <div className="cam-mini-pill">
-              <Waves size={14} className={isWaterLow ? 'text-rose' : 'text-emerald'} />
-              <span>Air: <strong>{isWaterLow ? 'Rendah' : 'Normal'}</strong></span>
-            </div>
-            <div className="cam-mini-pill">
-              <Package size={14} className="text-cyan" />
-              <span>Stok Pelet: <strong>{hopperStock?.currentGrams ?? 120}g</strong></span>
-            </div>
+          <div className="cam-mini-pill">
+            <Waves size={14} className={isWaterLow ? 'text-rose' : 'text-emerald'} />
+            <span>Air: <strong>{isWaterLow ? 'Rendah' : 'Normal'}</strong></span>
           </div>
-
-          {/* Tombol Aksi Cepat: Beri Pakan & Ambil Foto Sesudah 10 Detik */}
-          <div className="cam-feed-watch-box">
-            {isWaterLow ? (
-              <button type="button" className="btn-feed-watch disabled" disabled>
-                <AlertTriangle size={16} />
-                <span>Pakan Ditunda (Level Air Rendah)</span>
-              </button>
-            ) : monitorCountdown > 0 ? (
-              <div className="cam-watch-progress">
-                <Clock size={16} className="text-cyan" />
-                <span>Mengamati reaksi ikan... menangkap foto sesudah pakan dalam <strong>{monitorCountdown} dtk</strong></span>
-              </div>
-            ) : isCooldownActive ? (
-              <button type="button" className="btn-feed-watch disabled" disabled>
-                <Clock size={16} />
-                <span>Jeda Pengaman Pakan Aktif ({formattedCooldown})</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn-feed-watch"
-                onClick={handleFeedAndMonitor}
-              >
-                <Play size={15} fill="currentColor" />
-                <span>Beri Pakan &amp; Tangkap Foto (10 dtk)</span>
-              </button>
-            )}
+          <div className="cam-mini-pill">
+            <Package size={14} className="text-cyan" />
+            <span>Stok Pelet: <strong>{hopperStock?.currentGrams ?? 0}g</strong></span>
           </div>
+        </div>
 
-          {/* Catat Kondisi Air Sekali Klik */}
-          <div className="cam-quick-obs">
-            <span className="cam-obs-label">Catat kondisi visual air hari ini:</span>
-            <div className="cam-obs-chips">
-              <button
-                type="button"
-                className="cam-obs-btn"
-                onClick={() => handleQuickObservation('Air Jernih & Ikan Aktif')}
-              >
-                Air Jernih
-              </button>
-              <button
-                type="button"
-                className="cam-obs-btn"
-                onClick={() => handleQuickObservation('Air Agak Keruh (Perlu WC)')}
-              >
-                Agak Keruh
-              </button>
-              <button
-                type="button"
-                className="cam-obs-btn"
-                onClick={() => handleQuickObservation('Ada Sisa Pelet Mengendap')}
-              >
-                Sisa Pelet
-              </button>
+        {/* Tombol Aksi Cepat: Beri Pakan & Ambil Foto Sesudah 10 Detik */}
+        <div className="cam-feed-watch-box">
+          {isWaterLow ? (
+            <button type="button" className="btn-feed-watch disabled" disabled>
+              <AlertTriangle size={16} />
+              <span>Pakan Ditunda (Level Air Rendah)</span>
+            </button>
+          ) : monitorCountdown > 0 ? (
+            <div className="cam-watch-progress">
+              <Clock size={16} className="text-cyan" />
+              <span>Mengamati reaksi ikan... menangkap foto sesudah pakan dalam <strong>{monitorCountdown} dtk</strong></span>
             </div>
-          </div>
-
-          {obsToast && (
-            <div className="save-success-toast" role="status" aria-live="polite">
-              <CheckCircle2 size={15} />
-              <span>{obsToast}</span>
-            </div>
+          ) : isCooldownActive ? (
+            <button type="button" className="btn-feed-watch disabled" disabled>
+              <Clock size={16} />
+              <span>Jeda Pengaman Pakan Aktif ({formattedCooldown})</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-feed-watch"
+              onClick={handleFeedAndMonitor}
+            >
+              <Play size={15} fill="currentColor" />
+              <span>Beri Pakan &amp; Tangkap Foto (10 dtk)</span>
+            </button>
           )}
         </div>
+
+        {/* Catat Kondisi Air Sekali Klik */}
+        <div className="cam-quick-obs">
+          <span className="cam-obs-label">Catat kondisi visual air hari ini:</span>
+          <div className="cam-obs-chips">
+            <button
+              type="button"
+              className="cam-obs-btn"
+              onClick={() => handleQuickObservation('Air Jernih & Ikan Aktif')}
+            >
+              Air Jernih
+            </button>
+            <button
+              type="button"
+              className="cam-obs-btn"
+              onClick={() => handleQuickObservation('Air Agak Keruh (Perlu WC)')}
+            >
+              Agak Keruh
+            </button>
+            <button
+              type="button"
+              className="cam-obs-btn"
+              onClick={() => handleQuickObservation('Ada Sisa Pelet Mengendap')}
+            >
+              Sisa Pelet
+            </button>
+          </div>
+        </div>
+
+        {obsToast && (
+          <div className="save-success-toast" role="status" aria-live="polite">
+            <CheckCircle2 size={15} />
+            <span>{obsToast}</span>
+          </div>
+        )}
       </div>
     </div>
   )

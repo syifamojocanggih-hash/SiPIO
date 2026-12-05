@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { AlertBanner } from '../components/AlertBanner'
 import { TempChart } from '../components/TempChart'
-import { INITIAL_TEMP_HISTORY } from '../data/mockIoT'
+import { api } from '../services/api'
 
 /**
  * Circular Radial Arc Gauge SVG untuk Suhu Air (terinspirasi panel Climate Control pada referensi)
@@ -28,13 +28,14 @@ function WaterTempArcGauge({ temp, thresholds }) {
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const arcGradId = `tempArcGrad-${rawId}`
 
+  const hasTemp = typeof temp === 'number' && temp > 0
   const minAxis = 18
   const maxAxis = 38
-  const clampedTemp = Math.max(minAxis, Math.min(maxAxis, Number(temp) || 26))
-  const ratio = (clampedTemp - minAxis) / (maxAxis - minAxis)
+  const clampedTemp = hasTemp ? Math.max(minAxis, Math.min(maxAxis, temp)) : minAxis
+  const ratio = hasTemp ? (clampedTemp - minAxis) / (maxAxis - minAxis) : 0
 
-  const isCold = temp < thresholds.temp_min
-  const isHot = temp > thresholds.temp_max
+  const isCold = hasTemp && temp < thresholds.temp_min
+  const isHot = hasTemp && temp > thresholds.temp_max
 
   // Geometri busur 240 derajat (dari 150° ke 390°)
   const cx = 110
@@ -80,7 +81,7 @@ function WaterTempArcGauge({ temp, thresholds }) {
 
   return (
     <div className="hub-arc-gauge-wrap">
-      <svg viewBox="0 0 220 156" className="hub-arc-svg" role="img" aria-label={`Pengukur suhu air ${temp.toFixed(1)} derajat Celsius`}>
+      <svg viewBox="0 0 220 156" className="hub-arc-svg" role="img" aria-label={hasTemp ? `Pengukur suhu air ${temp.toFixed(1)} derajat Celsius` : 'Menunggu pembacaan sensor suhu air'}>
         <defs>
           <linearGradient id={arcGradId} x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stopColor={activeStartColor} />
@@ -142,7 +143,7 @@ function WaterTempArcGauge({ temp, thresholds }) {
           className="hub-gauge-num"
           fontFamily="var(--font-sans)"
         >
-          {temp.toFixed(1)}°
+          {hasTemp ? `${temp.toFixed(1)}°` : '--.-°'}
         </text>
         <text
           x={cx}
@@ -275,7 +276,7 @@ export function OverviewPage({
   onTriggerFeed,
   triggerHaptic,
   vacationMode,
-  tempHistory = INITIAL_TEMP_HISTORY,
+  tempHistory = { '1h': [], '24h': [], '7d': [] },
   cameraUpdate,
   hopperStock
 }) {
@@ -304,6 +305,7 @@ export function OverviewPage({
       setLastUpdated(cameraUpdate.timestamp_str)
       setCacheBuster(cameraUpdate.timestamp || Date.now())
       setImgError(false)
+      setIsRefreshing(false)
     }
   }, [cameraUpdate])
 
@@ -319,16 +321,19 @@ export function OverviewPage({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [showFullView])
 
-  const handleRefreshCam = () => {
+  const handleRefreshCam = async () => {
     if (triggerHaptic) triggerHaptic(25)
     setIsRefreshing(true)
     setImgError(false)
+    try {
+      await api.triggerCameraCapture(activeArea)
+    } catch {
+      // ignore if offline
+    }
     setTimeout(() => {
-      const d = new Date()
-      setLastUpdated(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} WIB`)
       setCacheBuster(Date.now())
       setIsRefreshing(false)
-    }, 600)
+    }, 3500)
   }
 
   const handleSwitchArea = (area) => {
@@ -341,8 +346,9 @@ export function OverviewPage({
   const currentImageSrc = `${baseSrc}?t=${cacheBuster}`
 
   // Evaluasi suhu air
-  const isTempCold = telemetry.temp < thresholds.temp_min
-  const isTempHot = telemetry.temp > thresholds.temp_max
+  const hasTempReading = typeof telemetry?.temp === 'number' && telemetry.temp > 0
+  const isTempCold = hasTempReading && telemetry.temp < thresholds.temp_min
+  const isTempHot = hasTempReading && telemetry.temp > thresholds.temp_max
   const isTempOutOfRange = isTempCold || isTempHot
 
   // Evaluasi level air
@@ -514,10 +520,10 @@ export function OverviewPage({
                     className="hub-cam-icon-btn"
                     onClick={handleRefreshCam}
                     disabled={isRefreshing}
-                    aria-label="Perbarui snapshot kamera"
-                    title="Perbarui Foto"
+                    aria-label="Jepret foto terbaru dari ESP32-CAM"
+                    title="Jepret Foto"
                   >
-                    <RefreshCw size={15} className={isRefreshing ? 'spin-anim' : ''} />
+                    {isRefreshing ? <RefreshCw size={15} className="spin-anim" /> : <Camera size={15} />}
                   </button>
 
                   <button

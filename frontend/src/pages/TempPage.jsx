@@ -15,13 +15,16 @@ import { AQUARIUM_FISH_PRESETS } from '../utils/formatters'
 
 export function TempPage({ telemetry, thresholds, tempHistory, onApplyThresholds }) {
   const [appliedPresetMsg, setAppliedPresetMsg] = useState('')
-  const currentTemp = telemetry.temp
-  const isTempCold = currentTemp < thresholds.temp_min
-  const isTempHot = currentTemp > thresholds.temp_max
+  const currentTemp = Number(telemetry?.temp) || 0
+  const hasTemp = currentTemp > 0
+  const isTempCold = hasTemp && currentTemp < thresholds.temp_min
+  const isTempHot = hasTemp && currentTemp > thresholds.temp_max
 
-  let tempStatusClass = 'success'
-  let tempStatusLabel = 'Suhu Optimal'
-  let tempDescription = 'Metabolisme dan nafsu makan ikan hias berada pada kondisi ideal di dalam ruangan.'
+  let tempStatusClass = hasTemp ? 'success' : 'warning'
+  let tempStatusLabel = hasTemp ? 'Suhu Optimal' : 'Menunggu Sensor'
+  let tempDescription = hasTemp
+    ? 'Metabolisme dan nafsu makan ikan hias berada pada kondisi ideal di dalam ruangan.'
+    : 'Menunggu pembacaan suhu terbaru dari sensor DS18B20 pada ESP8266.'
 
   if (isTempCold) {
     tempStatusClass = 'warning'
@@ -38,10 +41,10 @@ export function TempPage({ telemetry, thresholds, tempHistory, onApplyThresholds
     const list = tempHistory?.['24h'] || []
     if (list.length === 0) {
       return {
-        avg: currentTemp.toFixed(1),
-        minVal: currentTemp.toFixed(1),
+        avg: hasTemp ? currentTemp.toFixed(1) : '--.-',
+        minVal: hasTemp ? currentTemp.toFixed(1) : '--.-',
         minTime: null,
-        maxVal: currentTemp.toFixed(1),
+        maxVal: hasTemp ? currentTemp.toFixed(1) : '--.-',
         maxTime: null,
         inSafeCount: 0,
         totalCount: 0
@@ -71,7 +74,7 @@ export function TempPage({ telemetry, thresholds, tempHistory, onApplyThresholds
       inSafeCount,
       totalCount: list.length
     }
-  }, [tempHistory, currentTemp, thresholds.temp_min, thresholds.temp_max])
+  }, [tempHistory, currentTemp, hasTemp, thresholds.temp_min, thresholds.temp_max])
 
   const activePreset = AQUARIUM_FISH_PRESETS.find(
     (p) => Number(thresholds.temp_min) === p.min && Number(thresholds.temp_max) === p.max
@@ -120,7 +123,7 @@ export function TempPage({ telemetry, thresholds, tempHistory, onApplyThresholds
             <Thermometer size={20} className="text-cyan" />
           </div>
           <div className="temp-stat-num-row">
-            <span className="temp-stat-num">{currentTemp.toFixed(1)}</span>
+            <span className="temp-stat-num">{hasTemp ? currentTemp.toFixed(1) : '--.-'}</span>
             <span className="temp-stat-unit">°C</span>
           </div>
           <div className="temp-stat-badge-row">
