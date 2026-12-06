@@ -15,6 +15,8 @@
 #include "soc/rtc_cntl_reg.h"
 #include <WiFi.h>
 #include <WiFiClient.h>
+#include <WiFiUdp.h>
+#include <WebServer.h>
 #include <HTTPClient.h>
 
 // Muat konfigurasi (jika config.h belum ada, gunakan config.h.example)
@@ -62,6 +64,14 @@ bool isCameraInitialized = false;
 bool initialPhotoUploaded = false;
 SiPIOCamServo camServo;
 char currentServoArea[16] = "";
+WiFiUDP sipioUdp;
+char runtimeServerHost[40] = "";
+bool udpDiscoveryStarted = false;
+unsigned long lastDiscoverSendMillis = 0;
+bool serverConnectedOk = false;
+bool serverDiscoveredViaUdp = false;
+WebServer localCamServer(80);
+bool localFlashOn = false;
 
 // -------------------------------------------------------------
 // Prototipe Fungsi
@@ -70,6 +80,7 @@ bool initCamera();
 void initWiFi();
 void reconnectWiFi();
 void setFlashLed(bool on);
+void checkSipioServerDiscovery();
 bool aimCameraServo(const char* area, bool forceMove = false);
 void notifyServoReady(const char* area);
 bool captureAndUploadPhoto(const char* areaOverride = nullptr, bool flashOverride = false);
@@ -107,7 +118,17 @@ void setup() {
   }
 
   // 2. Hubungkan ke Jaringan WiFi Kolam lebih dulu sebelum menggerakkan servo (mencegah drop arus saat boot)
+  strlcpy(runtimeServerHost, SERVER_HOST, sizeof(runtimeServerHost));
   initWiFi();
+  if (WiFi.status() == WL_CONNECTED) {
+    // Cari IP server backend via UDP seketika setelah WiFi terhubung agar foto perdana tidak nyangkut ke IP lama
+    unsigned long waitStart = millis();
+    while (!serverDiscoveredViaUdp && (millis() - waitStart < 1500UL)) {
+      checkSipioServerDiscovery();
+      if (serverDiscoveredViaUdp) break;
+      delay(50);
+    }
+  }
 
   // 3. Aktifkan PWM halus Flash LED (~45% di Low-Speed ch 9) & Servo Pan (Low-Speed ch 8)
   ledcAttachChannel(FLASH_LED_PIN, 5000, 8, FLASH_LEDC_CHANNEL);
@@ -127,16 +148,56 @@ void setup() {
     initialPhotoUploaded = captureAndUploadPhoto();
     lastCaptureMillis = millis();
   }
+
+  // 5. Web server lokal ESP32-CAM (http://<IP-Kamera>/) untuk uji cepat & live capture dari browser
+  localCamServer.on("/", []() {
+    String html = F("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    "<title>SiPIO ESP32-CAM</title><style>body{font-family:sans-serif;text-align:center;background:#f2f2f2;margin-top:20px}"
+                    "img{max-width:95%;border:3px solid #2c3e50;border-radius:8px;margin-top:10px}"
+                    "button{background:#0284c7;color:#fff;border:none;padding:12px 24px;font-size:16px;border-radius:8px;cursor:pointer;margin:6px}</style></head>"
+                    "<body><h2>SiPIO Kamera Kolam (ESP32-CAM)</h2>"
+                    "<div><button onclick=\"document.getElementById('f').src='/capture?t='+Date.now()\">Ambil Foto Baru</button>"
+                    "<button onclick=\"fetch('/flash').then(r=>r.text()).then(t=>document.getElementById('s').innerText=t)\">Toggle Flash</button></div>"
+                    "<p id='s'>Siap</p><img id='f' src='/capture'></body></html>");
+    localCamServer.send(200, "text/html", html);
+  });
+  localCamServer.on("/capture", []() {
+    if (!isCameraInitialized) {
+      localCamServer.send(500, "text/plain", "Kamera belum terinisialisasi!");
+      return;
+    }
+    camera_fb_t* fb = esp_camera_fb_get();
+    if (!fb) {
+      localCamServer.send(500, "text/plain", "Gagal mengambil gambar dari kamera!");
+      return;
+    }
+    localCamServer.setContentLength(fb->len);
+    localCamServer.send(200, "image/jpeg", "");
+    WiFiClient client = localCamServer.client();
+    client.write(fb->buf, fb->len);
+    esp_camera_fb_return(fb);
+  });
+  localCamServer.on("/flash", []() {
+    localFlashOn = !localFlashOn;
+    setFlashLed(localFlashOn);
+    localCamServer.send(200, "text/plain", localFlashOn ? "Flash: NYALA" : "Flash: MATI");
+  });
+  localCamServer.begin();
+  Serial.println(F("[HTTP LOKAL] Web test kamera aktif di port 80 (/capture, /flash)."));
 }
 
 // =============================================================
 // MAIN LOOP
 // =============================================================
 void loop() {
+  localCamServer.handleClient();
   unsigned long currentMillis = millis();
 
   // Pastikan koneksi WiFi tetap aktif (coba ulang tiap 10 detik tanpa reset ulang netstack)
   if (WiFi.status() != WL_CONNECTED) {
+    udpDiscoveryStarted = false;
+    serverConnectedOk = false;
+    serverDiscoveredViaUdp = false;
     digitalWrite(STATUS_LED_PIN, (currentMillis / 300) % 2 == 0 ? LOW : HIGH); // Kedip pelan saat cari WiFi
     if (currentMillis - lastWifiRetryMillis >= 10000UL) {
       lastWifiRetryMillis = currentMillis;
@@ -145,6 +206,7 @@ void loop() {
     }
   } else {
     digitalWrite(STATUS_LED_PIN, LOW); // Nyala stabil saat WiFi terhubung
+    checkSipioServerDiscovery();
   }
 
   // Kirim foto perdana otomatis jika baru berhasil konek WiFi di loop()
@@ -172,7 +234,7 @@ void loop() {
     }
   }
 
-  delay(100);
+  delay(10);
 }
 
 // -------------------------------------------------------------
@@ -272,12 +334,11 @@ void initWiFi() {
   Serial.printf("[WiFi] Menghubungkan ke SSID: %s ", WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.setTxPower(WIFI_POWER_15dBm); // Kurangi lonjakan arus pemancar WiFi
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 25) {
+  while (WiFi.status() != WL_CONNECTED && attempts < 30) {
     digitalWrite(STATUS_LED_PIN, (attempts % 2 == 0) ? LOW : HIGH); // Kedip cepat saat connecting
     delay(500);
     Serial.print(F("."));
@@ -317,21 +378,99 @@ void reconnectWiFi() {
 }
 
 // -------------------------------------------------------------
+// Auto-Discovery IP Laptop/Server SiPIO via UDP Port 8889 / 8888
+// -------------------------------------------------------------
+static bool extractJsonStringField(const String& json, const char* key, char* outBuf, size_t outSize) {
+  String pattern = String("\"") + key + "\"";
+  int keyPos = json.indexOf(pattern);
+  if (keyPos < 0) return false;
+  int colonPos = json.indexOf(':', keyPos + pattern.length());
+  if (colonPos < 0) return false;
+  int firstQuote = json.indexOf('"', colonPos + 1);
+  if (firstQuote < 0) return false;
+  int secondQuote = json.indexOf('"', firstQuote + 1);
+  if (secondQuote < 0) return false;
+  String val = json.substring(firstQuote + 1, secondQuote);
+  strlcpy(outBuf, val.c_str(), outSize);
+  return true;
+}
+
+void checkSipioServerDiscovery() {
+  if (!udpDiscoveryStarted) {
+    sipioUdp.begin(8889);
+    udpDiscoveryStarted = true;
+    lastDiscoverSendMillis = 0;
+  }
+
+  unsigned long now = millis();
+  if (!serverConnectedOk && (lastDiscoverSendMillis == 0 || now - lastDiscoverSendMillis >= 3000UL)) {
+    lastDiscoverSendMillis = now;
+    IPAddress localIp = WiFi.localIP();
+    IPAddress subnetBcast(localIp[0], localIp[1], localIp[2], 255);
+    const char* probe = "SIPIO_DISCOVER";
+    sipioUdp.beginPacket(subnetBcast, 8888);
+    sipioUdp.write((const uint8_t*)probe, strlen(probe));
+    sipioUdp.endPacket();
+
+    IPAddress globalBcast(255, 255, 255, 255);
+    sipioUdp.beginPacket(globalBcast, 8888);
+    sipioUdp.write((const uint8_t*)probe, strlen(probe));
+    sipioUdp.endPacket();
+  }
+
+  int packetSize = sipioUdp.parsePacket();
+  if (packetSize <= 0) return;
+
+  char pkt[256];
+  int len = sipioUdp.read(pkt, sizeof(pkt) - 1);
+  if (len <= 0) return;
+  pkt[len] = '\0';
+
+  String body(pkt);
+  if (body.indexOf("\"service\"") < 0 || body.indexOf("sipio") < 0) {
+    return;
+  }
+
+  char foundIpStr[40] = "";
+  IPAddress candidate;
+  if (!extractJsonStringField(body, "ip", foundIpStr, sizeof(foundIpStr)) || !candidate.fromString(foundIpStr)) {
+    candidate = sipioUdp.remoteIP();
+  }
+
+  IPAddress localIp = WiFi.localIP();
+  if (candidate[0] != localIp[0] || candidate[1] != localIp[1]) {
+    return;
+  }
+
+  String candStr = candidate.toString();
+  serverDiscoveredViaUdp = true;
+  if (strcmp(runtimeServerHost, candStr.c_str()) != 0) {
+    strlcpy(runtimeServerHost, candStr.c_str(), sizeof(runtimeServerHost));
+    serverConnectedOk = false;
+    Serial.printf("[AUTO-IP] Server SiPIO ditemukan otomatis di %s:%d!\n", runtimeServerHost, SERVER_PORT);
+  }
+}
+
+// -------------------------------------------------------------
 // Polling Perintah Jepret On-Demand dari Backend FastAPI SiPIO
 // -------------------------------------------------------------
 void pollCaptureCommand() {
   WiFiClient pollClient;
   HTTPClient http;
+  http.setConnectTimeout(1500);
   http.setTimeout(2000);
-  if (!http.begin(pollClient, SERVER_HOST, SERVER_PORT, "/api/camera/poll", false)) {
+  if (!http.begin(pollClient, runtimeServerHost, SERVER_PORT, "/api/camera/poll", false)) {
+    serverConnectedOk = false;
     return;
   }
 
   int httpCode = http.GET();
   if (httpCode != HTTP_CODE_OK) {
+    serverConnectedOk = false;
     http.end();
     return;
   }
+  serverConnectedOk = true;
 
   String body = http.getString();
   http.end();
@@ -369,7 +508,7 @@ void notifyServoReady(const char* area) {
   WiFiClient ackClient;
   HTTPClient http;
   http.setTimeout(1500);
-  if (!http.begin(ackClient, SERVER_HOST, SERVER_PORT, "/api/camera/servo-ack", false)) {
+  if (!http.begin(ackClient, runtimeServerHost, SERVER_PORT, "/api/camera/servo-ack", false)) {
     return;
   }
   http.addHeader("Content-Type", "application/json");
@@ -463,13 +602,15 @@ bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
   // 2. Hubungkan ke Server Backend FastAPI SiPIO
   WiFiClient client;
   client.setTimeout(5000);
-  Serial.printf("[HTTP] Menghubungi server backend %s:%d...\n", SERVER_HOST, SERVER_PORT);
+  Serial.printf("[HTTP] Menghubungi server backend %s:%d...\n", runtimeServerHost, SERVER_PORT);
 
-  if (!client.connect(SERVER_HOST, SERVER_PORT)) {
+  if (!client.connect(runtimeServerHost, SERVER_PORT, 2000)) {
+    serverConnectedOk = false;
     Serial.println(F("[HTTP] Gagal terhubung ke server backend FastAPI!"));
     esp_camera_fb_return(fb);
     return false;
   }
+  serverConnectedOk = true;
 
   // 3. Susun Payload HTTP Multipart/Form-Data
   String boundary = "----WebKitFormBoundarySiPIOEsp32Cam";
@@ -492,7 +633,7 @@ bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
 
   // 4. Kirim Header HTTP POST
   client.printf("POST %s HTTP/1.1\r\n", UPLOAD_PATH);
-  client.printf("Host: %s:%d\r\n", SERVER_HOST, SERVER_PORT);
+  client.printf("Host: %s:%d\r\n", runtimeServerHost, SERVER_PORT);
   client.println(F("User-Agent: ESP32-CAM-SiPIO/1.0"));
   client.printf("Content-Type: multipart/form-data; boundary=%s\r\n", boundary.c_str());
   client.printf("Content-Length: %u\r\n", totalLength);

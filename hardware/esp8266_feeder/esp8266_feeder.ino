@@ -13,6 +13,7 @@
 
 #if defined(ESP8266)
   #include <ESP8266WiFi.h>
+  #include <ESP8266WebServer.h>
   #include <Servo.h>
 #elif defined(ESP32)
   #include <WiFi.h>
@@ -21,6 +22,7 @@
   #include <Servo.h>
 #endif
 #include <PubSubClient.h>
+#include <WiFiUdp.h>
 #include <ArduinoJson.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
@@ -71,6 +73,13 @@ Servo feederServo;
 #endif
 WiFiClient espWifiClient;
 PubSubClient mqttClient(espWifiClient);
+WiFiUDP sipioUdp;
+char runtimeMqttServer[40] = "";
+bool udpDiscoveryStarted = false;
+unsigned long lastDiscoverSendMillis = 0;
+#if defined(ESP8266)
+ESP8266WebServer localWebServer(80);
+#endif
 
 // -------------------------------------------------------------
 // Struktur Data Jadwal Pakan (Maksimal 10 Jadwal)
@@ -106,11 +115,21 @@ unsigned long lastFeedSuccessMillis = 0;
 bool hasFedBefore = false;
 
 // State Debounce Tombol Hardware & Antrean Log Offline
+#if defined(ESP32)
+  #define SIPIO_ISR_ATTR IRAM_ATTR
+#else
+  #define SIPIO_ISR_ATTR ICACHE_RAM_ATTR
+#endif
 unsigned long lastButtonTriggerMillis = 0;
 bool prevExtButtonPressed = false;
 unsigned long extButtonDownSince = 0;
+volatile bool extButtonIrqLatched = false;
 bool prevBootButtonPressed = false;
 unsigned long bootButtonDownSince = 0;
+
+void SIPIO_ISR_ATTR onExtButtonPress() {
+  extButtonIrqLatched = true;
+}
 
 struct PendingFeedLog {
   bool isSkip;
@@ -132,6 +151,7 @@ bool isWaterLevelSafe();
 bool isFeedStockAvailable();
 void publishOrQueueFeedEvent(bool isSkip, const char* jsonPayload);
 void flushPendingFeedEvents();
+void checkSipioServerDiscovery();
 void checkHardwareButton();
 void executeFeeding(int durationMs, const char* source);
 void sendTelemetry();
@@ -184,6 +204,7 @@ void setup() {
   pinMode(PIN_FLOAT_SWITCH, INPUT_PULLUP);
   pinMode(PIN_IR_FEED, IR_FEED_ACTIVE_LOW ? INPUT_PULLUP : INPUT);
   pinMode(PIN_FEED_BUTTON, BUTTON_ACTIVE_LOW ? INPUT_PULLUP : INPUT);
+  attachInterrupt(digitalPinToInterrupt(PIN_FEED_BUTTON), onExtButtonPress, BUTTON_ACTIVE_LOW ? FALLING : RISING);
 #if USE_BUILTIN_BOOT_BTN
   pinMode(PIN_BUILTIN_BUTTON, INPUT_PULLUP);
 #endif
@@ -191,18 +212,21 @@ void setup() {
   digitalWrite(PIN_LED_STATUS, HIGH); // LED Builtin ESP8266 Active Low
   Serial.printf("[IR FEED] Sensor pakan FC-51 aktif di GPIO%d (D6), ambang jarak <= %dcm.\n",
                 PIN_IR_FEED, IR_DETECT_DISTANCE_CM);
-  Serial.printf("[BUTTON] Tombol hardware pakan manual aktif di GPIO%d (dan FLASH/BOOT GPIO%d).\n",
+  Serial.printf("[BUTTON] Tombol hardware pakan manual aktif di GPIO%d / D7 (dan FLASH/BOOT GPIO%d).\n",
                 PIN_FEED_BUTTON, PIN_BUILTIN_BUTTON);
+  int initBtnRaw = digitalRead(PIN_FEED_BUTTON);
+  if ((BUTTON_ACTIVE_LOW && initBtnRaw == LOW) || (!BUTTON_ACTIVE_LOW && initBtnRaw == HIGH)) {
+    Serial.printf("[BUTTON] PERINGATAN: GPIO%d (D7) sudah aktif saat boot! Cek posisi kaki tactile switch (kemungkinan short terus).\n",
+                  PIN_FEED_BUTTON);
+  } else {
+    Serial.printf("[BUTTON] Status awal GPIO%d (D7) = %s (normal, siap ditekan ke GND).\n",
+                  PIN_FEED_BUTTON, initBtnRaw == HIGH ? "HIGH" : "LOW");
+  }
 
-  // Posisikan servo feeder ke sudut tertutup (0 deg) saat boot sekaligus cek respons mekanik di D1 (GPIO5)
-#if defined(ESP32)
+  // Posisikan servo feeder ke sudut tertutup (0 deg) saat boot dan biarkan PWM aktif stabil (tanpa detach)
   feederServo.attach(PIN_SERVO);
-#else
-  feederServo.attach(PIN_SERVO, 500, 2400);
-#endif
   feederServo.write(0);
-  delay(400);
-  feederServo.detach();
+  delay(300);
   Serial.printf("[SERVO] Inisialisasi awal posisi 0 deg pada GPIO%d (D1) selesai.\n", PIN_SERVO);
 
   // Inisialisasi LittleFS Flash Storage
@@ -242,18 +266,49 @@ void setup() {
     Serial.println(F("[NTP] WiFi belum terhubung, sinkronisasi waktu ditunda."));
   }
 
-  // Konfigurasi Broker MQTT
-  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  // Konfigurasi Broker MQTT (awal pakai config.h, otomatis diperbarui via UDP beacon bila IP hotspot berubah)
+  strlcpy(runtimeMqttServer, MQTT_SERVER, sizeof(runtimeMqttServer));
+  mqttClient.setServer(runtimeMqttServer, MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
   mqttClient.setBufferSize(1024); // Alokasi buffer untuk array jadwal pakan
+  mqttClient.setSocketTimeout(2); // Batasi timeout koneksi MQTT ke 2 detik agar loop & tombol tetap responsif
+  if (WiFi.status() == WL_CONNECTED) {
+    sipioUdp.begin(8889);
+    udpDiscoveryStarted = true;
+  }
+
+#if defined(ESP8266)
+  localWebServer.on("/", []() {
+    String html = F("<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    "<title>SiPIO NodeMCU Feeder</title><style>body{font-family:sans-serif;text-align:center;margin-top:40px;background:#f2f2f2}"
+                    "button{background:#0284c7;color:#fff;border:none;padding:16px 32px;font-size:18px;border-radius:10px;cursor:pointer}</style></head>"
+                    "<body><h2>SiPIO Feeder NodeMCU</h2><button onclick=\"fetch('/feed').then(r=>r.text()).then(t=>document.getElementById('s').innerText=t)\">"
+                    "Beri Pakan Sekarang</button><p id='s'>Siap</p></body></html>");
+    localWebServer.send(200, "text/html", html);
+  });
+  localWebServer.on("/feed", []() {
+    if (!isWaterLevelSafe()) {
+      localWebServer.send(200, "text/plain", "DITAHAN Safety Interlock: Level air kolam rendah (Float Switch D5 terbuka).");
+      return;
+    }
+    executeFeeding(DEFAULT_FEED_MS, "Manual (Web Lokal NodeMCU)");
+    localWebServer.send(200, "text/plain", "OK: Pakan berhasil diberikan melalui servo D1!");
+  });
+  localWebServer.begin();
+  Serial.println(F("[HTTP LOKAL] Web test feeder aktif di port 80 (/feed)."));
+#endif
 }
 
 // =============================================================
 // MAIN LOOP
 // =============================================================
 void loop() {
-  // 1. Pemeliharaan Koneksi WiFi & MQTT
+#if defined(ESP8266)
+  localWebServer.handleClient();
+#endif
+  // 1. Pemeliharaan Koneksi WiFi, Auto-Discovery IP Server & MQTT
   if (WiFi.status() == WL_CONNECTED) {
+    checkSipioServerDiscovery();
     if (!mqttClient.connected()) {
       unsigned long currentMillis = millis();
       if (currentMillis - lastMqttRetryMillis > 5000) {
@@ -264,6 +319,7 @@ void loop() {
       mqttClient.loop();
     }
   } else {
+    udpDiscoveryStarted = false;
     // Auto-reconnect WiFi setiap 15 detik jika terputus
     unsigned long currentMillis = millis();
     if (currentMillis - lastWifiRetryMillis > 15000) {
@@ -338,7 +394,7 @@ void setupWiFi() {
 // Koneksi ke Broker MQTT dengan LWT (Last Will & Testament)
 // -------------------------------------------------------------
 void connectMQTT() {
-  Serial.print(F("[MQTT] Menghubungi broker... "));
+  Serial.printf("[MQTT] Menghubungi broker (%s:%d)... ", runtimeMqttServer, MQTT_PORT);
 
   // Konfigurasi pesan LWT: jika ESP mati tiba-tiba, broker otomatis publish "offline"
   bool connected = false;
@@ -448,26 +504,104 @@ void flushPendingFeedEvents() {
 }
 
 // -------------------------------------------------------------
+// Auto-Discovery IP Laptop/Server SiPIO via UDP Port 8889 / 8888
+// -------------------------------------------------------------
+void checkSipioServerDiscovery() {
+  if (!udpDiscoveryStarted) {
+    sipioUdp.begin(8889);
+    udpDiscoveryStarted = true;
+    lastDiscoverSendMillis = 0;
+  }
+
+  unsigned long now = millis();
+  if (!mqttClient.connected() && (lastDiscoverSendMillis == 0 || now - lastDiscoverSendMillis >= 3000UL)) {
+    lastDiscoverSendMillis = now;
+    IPAddress localIp = WiFi.localIP();
+    IPAddress subnetBcast(localIp[0], localIp[1], localIp[2], 255);
+    const char* probe = "SIPIO_DISCOVER";
+    sipioUdp.beginPacket(subnetBcast, 8888);
+    sipioUdp.write((const uint8_t*)probe, strlen(probe));
+    sipioUdp.endPacket();
+
+    IPAddress globalBcast(255, 255, 255, 255);
+    sipioUdp.beginPacket(globalBcast, 8888);
+    sipioUdp.write((const uint8_t*)probe, strlen(probe));
+    sipioUdp.endPacket();
+  }
+
+  int packetSize = sipioUdp.parsePacket();
+  if (packetSize <= 0) return;
+
+  char pkt[256];
+  int len = sipioUdp.read(pkt, sizeof(pkt) - 1);
+  if (len <= 0) return;
+  pkt[len] = '\0';
+
+  if (strstr(pkt, "\"service\"") == NULL || strstr(pkt, "sipio") == NULL) {
+    return;
+  }
+
+  StaticJsonDocument<256> doc;
+  DeserializationError err = deserializeJson(doc, pkt);
+  if (err) return;
+
+  const char* foundIpStr = doc["ip"] | "";
+  IPAddress candidate;
+  if (!candidate.fromString(foundIpStr)) {
+    candidate = sipioUdp.remoteIP();
+  }
+
+  IPAddress localIp = WiFi.localIP();
+  if (candidate[0] != localIp[0] || candidate[1] != localIp[1]) {
+    return;
+  }
+
+  String candStr = candidate.toString();
+  if (strcmp(runtimeMqttServer, candStr.c_str()) != 0) {
+    strlcpy(runtimeMqttServer, candStr.c_str(), sizeof(runtimeMqttServer));
+    mqttClient.setServer(runtimeMqttServer, MQTT_PORT);
+    lastMqttRetryMillis = 0; // Paksa konek ulang segera dengan IP baru
+    Serial.printf("[AUTO-IP] Server SiPIO ditemukan otomatis di %s! Menyambungkan MQTT...\n", runtimeMqttServer);
+  }
+}
+
+// -------------------------------------------------------------
 // Pembacaan Tombol Fisik Pakan Manual (Debounce + Anti-Spam)
 // -------------------------------------------------------------
 void checkHardwareButton() {
   unsigned long now = millis();
-  if (now < 3000) return; // Abaikan kondisi pin sesaat setelah booting
+  if (now < 3000) {
+    extButtonIrqLatched = false;
+    return; // Abaikan kondisi pin sesaat setelah booting
+  }
 
-  // 1. Cek Tombol Eksternal di PIN_FEED_BUTTON (GPIO 13 / D7)
+  // 1. Cek Tombol Eksternal di PIN_FEED_BUTTON (GPIO 13 / D7) via Interrupt Latch + Polling
+  bool irqTriggered = extButtonIrqLatched;
+  if (irqTriggered) {
+    extButtonIrqLatched = false;
+  }
+
   int extRaw = digitalRead(PIN_FEED_BUTTON);
   bool extPressed = BUTTON_ACTIVE_LOW ? (extRaw == LOW) : (extRaw == HIGH);
+  bool pollTriggered = false;
   if (extPressed) {
     if (extButtonDownSince == 0) extButtonDownSince = now;
-    if (!prevExtButtonPressed && (now - extButtonDownSince >= 50) && (now - lastButtonTriggerMillis >= 1500)) {
+    if (!prevExtButtonPressed && (now - extButtonDownSince >= 25)) {
       prevExtButtonPressed = true;
-      lastButtonTriggerMillis = now;
-      Serial.println(F("[BUTTON] Tombol fisik pakan manual (GPIO13) ditekan!"));
-      executeFeeding(DEFAULT_FEED_MS, "Manual (Tombol Hardware)");
+      pollTriggered = true;
     }
   } else {
     extButtonDownSince = 0;
     prevExtButtonPressed = false;
+  }
+
+  if ((irqTriggered || pollTriggered) && (now - lastButtonTriggerMillis >= 1500)) {
+    lastButtonTriggerMillis = now;
+    prevExtButtonPressed = extPressed;
+    Serial.printf("[BUTTON] Tombol fisik pakan manual (GPIO%d / D7) ditekan!\n", PIN_FEED_BUTTON);
+    executeFeeding(DEFAULT_FEED_MS, "Manual (Tombol Hardware)");
+    extButtonIrqLatched = false;
+    lastButtonTriggerMillis = millis();
   }
 
 #if USE_BUILTIN_BOOT_BTN
@@ -576,19 +710,13 @@ void executeFeeding(int durationMs, const char* source) {
   // Indikator visual aktif
   digitalWrite(PIN_LED_STATUS, LOW); // Nyalakan LED
 
-  // Hubungkan servo hanya saat aksi pakan untuk mencegah getaran & dengung idle
-#if defined(ESP32)
-  feederServo.attach(PIN_SERVO);
-#else
-  feederServo.attach(PIN_SERVO, 500, 2400);
-#endif
+  // Hubungkan servo tetap aktif dari setup() agar sinyal PWM stabil di D1 tanpa gangguan stop/start waveform
   Serial.printf("[SERVO] GPIO%d (D1) -> buka 180 deg (%d ms)...\n", PIN_SERVO, durationMs);
   feederServo.write(180); // Putar tuas pelet ke posisi buka / putar penuh
   delay(durationMs);
   Serial.printf("[SERVO] GPIO%d (D1) -> tutup 0 deg...\n", PIN_SERVO);
   feederServo.write(0);   // Kembalikan ke posisi tertutup
-  delay(650);             // Beri waktu penuh agar servo benar-benar kembali sebelum PWM dilepas
-  feederServo.detach();   // Lepas kontrol PWM agar hemat daya & dingin
+  delay(500);             // Beri waktu penuh agar servo benar-benar kembali ke posisi tertutup
 
   digitalWrite(PIN_LED_STATUS, HIGH); // Matikan LED
   lastFeedSuccessMillis = millis();

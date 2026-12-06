@@ -20,7 +20,7 @@ const char* TOPIC_THRESHOLDS  = "fish/feeder01/cfg/thresholds";
 
 #define PIN_DS18B20         4
 #define PIN_FLOAT_SWITCH    14
-#define FLOAT_ACTIVE_LOW    true
+#define FLOAT_ACTIVE_LOW    false // false: HIGH = air aman, LOW = air rendah (dibalik)
 #define PIN_SERVO           5
 #define PIN_LED_STATUS      2
 #define PIN_IR_FEED         12    // Sensor IR FC-51 pendeteksi pakan (D6 NodeMCU / GPIO12)

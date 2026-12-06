@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+import socket
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -434,6 +435,121 @@ async def periodic_telemetry_loop():
         await asyncio.sleep(5.0)
 
 # -------------------------------------------------------------
+# LAN Auto-Discovery (UDP 8889 Beacon & UDP 8888 Responder)
+# -------------------------------------------------------------
+def get_active_lan_ips() -> List[str]:
+    ips: List[str] = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except Exception as e:
+        logger.debug(f"Gagal membaca daftar IP LAN: {e}")
+    return ips
+
+
+def _pick_matching_lan_ip(peer_ip: str, lan_ips: List[str]) -> Optional[str]:
+    peer_parts = peer_ip.split(".")
+    if len(peer_parts) == 4:
+        for ip in lan_ips:
+            if ip.split(".")[:3] == peer_parts[:3]:
+                return ip
+        for ip in lan_ips:
+            if ip.split(".")[:2] == peer_parts[:2]:
+                return ip
+    return lan_ips[0] if lan_ips else None
+
+
+async def sipio_discovery_beacon_loop():
+    """Menyiarkan identitas server SiPIO secara berkala ke UDP port 8889 di tiap NIC aktif."""
+    while True:
+        try:
+            for ip in get_active_lan_ips():
+                parts = ip.split(".")
+                if len(parts) != 4:
+                    continue
+                payload = json.dumps({
+                    "service": "sipio",
+                    "ip": ip,
+                    "http_port": 8000,
+                    "mqtt_port": MQTT_BROKER_PORT,
+                }).encode("utf-8")
+                subnet_bcast = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                    sock.bind((ip, 0))
+                    for target in (subnet_bcast, "255.255.255.255"):
+                        try:
+                            sock.sendto(payload, (target, 8889))
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+                finally:
+                    sock.close()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.debug(f"Error beacon discovery UDP: {e}")
+
+        await asyncio.sleep(2.0)
+
+
+async def sipio_discovery_responder_loop():
+    """Mendengarkan probe UDP port 8888 ('SIPIO_DISCOVER') dan membalas IP server yang cocok."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", 8888))
+        sock.setblocking(False)
+        logger.info("Layanan Auto-Discovery UDP SiPIO aktif di port 8888 (probe) & 8889 (beacon).")
+    except OSError as e:
+        logger.warning(f"UDP responder port 8888 tidak dapat dibuka ({e}); mengandalkan beacon UDP 8889.")
+        sock.close()
+        return
+
+    try:
+        while True:
+            try:
+                data, addr = sock.recvfrom(1024)
+            except BlockingIOError:
+                await asyncio.sleep(0.2)
+                continue
+            except OSError:
+                await asyncio.sleep(0.5)
+                continue
+
+            msg = data.decode("utf-8", errors="ignore").strip()
+            if "SIPIO_DISCOVER" not in msg:
+                continue
+
+            lan_ips = get_active_lan_ips()
+            matched_ip = _pick_matching_lan_ip(addr[0], lan_ips)
+            if not matched_ip:
+                continue
+
+            payload = json.dumps({
+                "service": "sipio",
+                "ip": matched_ip,
+                "http_port": 8000,
+                "mqtt_port": MQTT_BROKER_PORT,
+            }).encode("utf-8")
+            try:
+                sock.sendto(payload, addr)
+                if addr[1] != 8889:
+                    sock.sendto(payload, (addr[0], 8889))
+            except OSError:
+                pass
+    except asyncio.CancelledError:
+        raise
+    finally:
+        sock.close()
+
+
+# -------------------------------------------------------------
 # FastAPI Lifespan Context Manager
 # -------------------------------------------------------------
 @asynccontextmanager
@@ -474,14 +590,18 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Koneksi broker MQTT tidak dapat diinisiasi ({e}).")
 
-    # 2. Start WebSocket Telemetry Streamer
+    # 2. Start WebSocket Telemetry Streamer & LAN UDP Auto-Discovery
     telemetry_task = asyncio.create_task(periodic_telemetry_loop())
+    beacon_task = asyncio.create_task(sipio_discovery_beacon_loop())
+    discover_task = asyncio.create_task(sipio_discovery_responder_loop())
     logger.info("SiPIO FastAPI Backend Siap Menyajikan API & WebSocket.")
 
     yield
 
     # Shutdown
     telemetry_task.cancel()
+    beacon_task.cancel()
+    discover_task.cancel()
     try:
         mqtt_client.loop_stop()
         mqtt_client.disconnect()
