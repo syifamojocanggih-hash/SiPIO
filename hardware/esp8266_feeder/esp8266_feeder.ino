@@ -36,6 +36,13 @@
   #include "config.h.example"
 #endif
 
+#ifndef SERVO_ANGLE_CLOSED
+  #define SERVO_ANGLE_CLOSED 90
+#endif
+#ifndef SERVO_ANGLE_OPEN
+  #define SERVO_ANGLE_OPEN 0
+#endif
+
 #if defined(ESP32)
 // Wrapper PWM Servo 50Hz berbasis LEDC bawaan ESP32 Core 3.x (tanpa bentrok library Servo AVR)
 class SiPIOEsp32Servo {
@@ -166,6 +173,9 @@ void setup() {
   Serial.println();
   Serial.println(F("=========================================="));
   Serial.println(F("   SiPIO - ESP8266 Feeder Node Memulai   "));
+#if defined(ESP8266)
+  Serial.printf("   Reset reason: %s\n", ESP.getResetReason().c_str());
+#endif
   Serial.println(F("=========================================="));
 
   // Inisialisasi Sensor Suhu DS18B20 (cek pin utama & scan pin lain bila tidak terdeteksi)
@@ -200,11 +210,10 @@ void setup() {
     }
   }
 
-  // Inisialisasi Pin
+  // Inisialisasi Pin (interrupt & servo dipasang setelah WiFi agar lonjakan arus boot tidak bentrok)
   pinMode(PIN_FLOAT_SWITCH, INPUT_PULLUP);
   pinMode(PIN_IR_FEED, IR_FEED_ACTIVE_LOW ? INPUT_PULLUP : INPUT);
   pinMode(PIN_FEED_BUTTON, BUTTON_ACTIVE_LOW ? INPUT_PULLUP : INPUT);
-  attachInterrupt(digitalPinToInterrupt(PIN_FEED_BUTTON), onExtButtonPress, BUTTON_ACTIVE_LOW ? FALLING : RISING);
 #if USE_BUILTIN_BOOT_BTN
   pinMode(PIN_BUILTIN_BUTTON, INPUT_PULLUP);
 #endif
@@ -222,12 +231,6 @@ void setup() {
     Serial.printf("[BUTTON] Status awal GPIO%d (D7) = %s (normal, siap ditekan ke GND).\n",
                   PIN_FEED_BUTTON, initBtnRaw == HIGH ? "HIGH" : "LOW");
   }
-
-  // Posisikan servo feeder ke sudut tertutup (0 deg) saat boot dan biarkan PWM aktif stabil (tanpa detach)
-  feederServo.attach(PIN_SERVO);
-  feederServo.write(0);
-  delay(300);
-  Serial.printf("[SERVO] Inisialisasi awal posisi 0 deg pada GPIO%d (D1) selesai.\n", PIN_SERVO);
 
   // Inisialisasi LittleFS Flash Storage
 #if defined(ESP32)
@@ -297,6 +300,13 @@ void setup() {
   localWebServer.begin();
   Serial.println(F("[HTTP LOKAL] Web test feeder aktif di port 80 (/feed)."));
 #endif
+
+  // Pasang servo & interrupt tombol SETELAH WiFi siap agar lonjakan arus WiFi + Servo tidak bikin brownout saat boot
+  feederServo.attach(PIN_SERVO);
+  feederServo.write(SERVO_ANGLE_CLOSED);
+  delay(300);
+  Serial.printf("[SERVO] Inisialisasi awal posisi %d deg pada GPIO%d (D1) selesai.\n", SERVO_ANGLE_CLOSED, PIN_SERVO);
+  attachInterrupt(digitalPinToInterrupt(PIN_FEED_BUTTON), onExtButtonPress, BUTTON_ACTIVE_LOW ? FALLING : RISING);
 }
 
 // =============================================================
@@ -368,10 +378,12 @@ void loop() {
 // Pengaturan & Koneksi WiFi Kolam
 // -------------------------------------------------------------
 void setupWiFi() {
-  Serial.printf("[WiFi] Menghubungkan ke SSID: %s ", WIFI_SSID);
+  Serial.printf("[WiFi] Menghubungkan ke SSID: %s\n", WIFI_SSID);
+  Serial.flush();
+  delay(50);
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.persistent(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   int attempts = 0;
@@ -711,12 +723,12 @@ void executeFeeding(int durationMs, const char* source) {
   digitalWrite(PIN_LED_STATUS, LOW); // Nyalakan LED
 
   // Hubungkan servo tetap aktif dari setup() agar sinyal PWM stabil di D1 tanpa gangguan stop/start waveform
-  Serial.printf("[SERVO] GPIO%d (D1) -> buka 180 deg (%d ms)...\n", PIN_SERVO, durationMs);
-  feederServo.write(180); // Putar tuas pelet ke posisi buka / putar penuh
+  Serial.printf("[SERVO] GPIO%d (D1) -> buka %d deg (%d ms)...\n", PIN_SERVO, SERVO_ANGLE_OPEN, durationMs);
+  feederServo.write(SERVO_ANGLE_OPEN);   // Putar tuas pelet ke posisi buka
   delay(durationMs);
-  Serial.printf("[SERVO] GPIO%d (D1) -> tutup 0 deg...\n", PIN_SERVO);
-  feederServo.write(0);   // Kembalikan ke posisi tertutup
-  delay(500);             // Beri waktu penuh agar servo benar-benar kembali ke posisi tertutup
+  Serial.printf("[SERVO] GPIO%d (D1) -> tutup %d deg...\n", PIN_SERVO, SERVO_ANGLE_CLOSED);
+  feederServo.write(SERVO_ANGLE_CLOSED); // Kembalikan ke posisi tertutup
+  delay(500);                            // Beri waktu penuh agar servo benar-benar kembali ke posisi tertutup
 
   digitalWrite(PIN_LED_STATUS, HIGH); // Matikan LED
   lastFeedSuccessMillis = millis();

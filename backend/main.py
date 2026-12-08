@@ -165,9 +165,10 @@ def schedule_ws_broadcast(message: dict):
 # -------------------------------------------------------------
 # MQTT Client Handler
 # -------------------------------------------------------------
-def on_mqtt_connect(client, userdata, flags, rc, properties=None):
+def on_mqtt_connect(client, userdata, flags, reason_code, properties=None):
     global mqtt_connected
-    if rc == 0:
+    is_ok = (reason_code == 0) if isinstance(reason_code, int) else (not getattr(reason_code, "is_failure", False))
+    if is_ok:
         mqtt_connected = True
         logger.info(f"Terhubung ke broker MQTT ({MQTT_BROKER_HOST}:{MQTT_BROKER_PORT})")
         client.subscribe([
@@ -182,12 +183,12 @@ def on_mqtt_connect(client, userdata, flags, rc, properties=None):
         ])
     else:
         mqtt_connected = False
-        logger.warning(f"Koneksi broker MQTT gagal dengan kode respon: {rc}")
+        logger.warning(f"Koneksi broker MQTT gagal dengan kode respon: {reason_code}")
 
-def on_mqtt_disconnect(client, userdata, rc, properties=None):
+def on_mqtt_disconnect(client, userdata, disconnect_flags, reason_code=None, properties=None):
     global mqtt_connected
     mqtt_connected = False
-    logger.warning("Terputus dari broker MQTT.")
+    logger.warning(f"Terputus dari broker MQTT (kode: {reason_code}).")
 
 def on_mqtt_message(client, userdata, msg):
     global has_real_telemetry, esp_last_seen_ms, last_feed_epoch_s
@@ -406,8 +407,10 @@ if MQTT_USERNAME and MQTT_PASSWORD:
 # -------------------------------------------------------------
 async def periodic_telemetry_loop():
     """Background task yang memantau timeout perangkat & menyiarkan heartbeat WebSocket ke frontend"""
+    global mqtt_connected
     while True:
         try:
+            mqtt_connected = bool(mqtt_client.is_connected())
             now_ms = int(time.time() * 1000)
 
             # Deteksi offline otomatis jika ESP8266 atau ESP32-CAM tidak mengirim sinyal melebihi offline_after_s
@@ -440,6 +443,17 @@ async def periodic_telemetry_loop():
 def get_active_lan_ips() -> List[str]:
     ips: List[str] = []
     try:
+        probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe_sock.connect(("1.1.1.1", 80))
+            primary_ip = probe_sock.getsockname()[0]
+            if primary_ip and not primary_ip.startswith("127.") and primary_ip not in ips:
+                ips.append(primary_ip)
+        except OSError:
+            pass
+        finally:
+            probe_sock.close()
+
         hostname = socket.gethostname()
         for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
             ip = info[4][0]
@@ -541,6 +555,7 @@ async def sipio_discovery_responder_loop():
                 sock.sendto(payload, addr)
                 if addr[1] != 8889:
                     sock.sendto(payload, (addr[0], 8889))
+                logger.info(f"Auto-Discovery UDP: membalas probe dari {addr[0]} -> {matched_ip}")
             except OSError:
                 pass
     except asyncio.CancelledError:
