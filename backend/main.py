@@ -79,28 +79,28 @@ class TelemetryData(BaseModel):
     timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
 
 class FeedRequest(BaseModel):
-    duration_ms: int = Field(2000, ge=500, le=5000, description="Durasi putaran motor servo pelet (ms)")
+    duration_ms: int = Field(750, ge=200, le=5000, description="Durasi putaran motor servo pelet (ms)")
     source: str = Field("Manual (Dashboard)", description="Sumber pemicu aksi pakan")
     bypass_cooldown: bool = Field(False, description="Lewati jeda waktu 30 menit (hanya untuk pengujian simulasi)")
 
 class ScheduleItem(BaseModel):
     id: int
     time: str = Field(..., pattern=r"^\d{2}:\d{2}$", description="Jam pemberian pakan (HH:MM)")
-    duration_ms: int = Field(2000, ge=500, le=5000)
+    duration_ms: int = Field(750, ge=200, le=5000)
     days: str = Field("Setiap Hari")
     enabled: bool = Field(True)
     synced: bool = Field(True)
 
 class ScheduleCreate(BaseModel):
     time: str = Field(..., pattern=r"^\d{2}:\d{2}$")
-    duration_ms: int = Field(2000, ge=500, le=5000)
+    duration_ms: int = Field(750, ge=200, le=5000)
     days: str = Field("Setiap Hari")
 
 class ThresholdsConfig(BaseModel):
     temp_min: float = 24.0
     temp_max: float = 32.0
     min_gap_min: int = 30
-    default_duration_ms: int = 2000
+    default_duration_ms: int = 750
     offline_after_s: int = 60
     camera_interval_s: int = 300
 

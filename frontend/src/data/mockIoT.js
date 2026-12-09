@@ -16,7 +16,7 @@ export const INITIAL_THRESHOLDS = {
   temp_min: 24,
   temp_max: 32,
   min_gap_min: 30,
-  default_duration_ms: 2000,
+  default_duration_ms: 750,
   offline_after_s: 60,
   camera_interval_s: 300
 }

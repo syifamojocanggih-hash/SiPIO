@@ -180,9 +180,9 @@ export function SettingsPage({
                 <input
                   id="set_default_duration_ms"
                   type="number"
-                  min="500"
+                  min="200"
                   max="5000"
-                  step="250"
+                  step="50"
                   className="form-input"
                   value={formData.default_duration_ms}
                   onChange={(e) => handleChange('default_duration_ms', e.target.value)}
@@ -190,7 +190,7 @@ export function SettingsPage({
                 />
                 <span className="input-suffix">ms</span>
               </div>
-              <span className="form-help-text">2000 ms setara dengan estimasi ~5 gram pelet akuarium</span>
+              <span className="form-help-text">Default saat ini 750 ms (dapat disesuaikan 200–5000 ms)</span>
             </div>
           </div>
         </div>

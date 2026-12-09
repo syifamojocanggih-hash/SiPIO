@@ -74,7 +74,7 @@ class FeedLogModel(Base):
     device_id: Mapped[str] = mapped_column(String(50), default="feeder01")
     timestamp_str: Mapped[str] = mapped_column(String(50), nullable=False)
     source: Mapped[str] = mapped_column(String(50), default="Manual")
-    duration_ms: Mapped[int] = mapped_column(Integer, default=2000)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=750)
     result: Mapped[str] = mapped_column(String(20), default="done")  # 'done' | 'skipped' | 'failed'
     reason: Mapped[str] = mapped_column(String(255), default="")
 
@@ -85,7 +85,7 @@ class ScheduleModel(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     device_id: Mapped[str] = mapped_column(String(50), default="feeder01")
     time: Mapped[str] = mapped_column(String(10), nullable=False) # e.g. "07:00"
-    duration_ms: Mapped[int] = mapped_column(Integer, default=2000)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=750)
     days: Mapped[str] = mapped_column(String(50), default="Setiap Hari")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     synced: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -98,7 +98,7 @@ class ThresholdModel(Base):
     temp_min: Mapped[float] = mapped_column(Float, default=24.0)
     temp_max: Mapped[float] = mapped_column(Float, default=32.0)
     min_gap_min: Mapped[int] = mapped_column(Integer, default=30)
-    default_duration_ms: Mapped[int] = mapped_column(Integer, default=2000)
+    default_duration_ms: Mapped[int] = mapped_column(Integer, default=750)
     offline_after_s: Mapped[int] = mapped_column(Integer, default=60)
     camera_interval_s: Mapped[int] = mapped_column(Integer, default=300)
 
@@ -192,7 +192,7 @@ def init_db():
                 temp_min=24.0,
                 temp_max=32.0,
                 min_gap_min=30,
-                default_duration_ms=2000,
+                default_duration_ms=750,
                 offline_after_s=60,
                 camera_interval_s=300
             )

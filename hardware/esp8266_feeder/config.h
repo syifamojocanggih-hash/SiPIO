@@ -41,11 +41,11 @@ const char* TOPIC_THRESHOLDS  = "fish/feeder01/cfg/thresholds";
 
 #define TELEMETRY_INTERVAL_MS 5000
 
-#define MIN_FEED_DURATION_MS  500
+#define MIN_FEED_DURATION_MS  200
 #define MAX_FEED_DURATION_MS  5000
-#define DEFAULT_FEED_MS       2000
+#define DEFAULT_FEED_MS       750
 
 #define SERVO_ANGLE_CLOSED    90    // Sudut default / posisi tutup hopper pakan
-#define SERVO_ANGLE_OPEN      0     // Sudut buka saat memberi pakan
+#define SERVO_ANGLE_OPEN      65    // Sudut buka (65 deg) saat memberi pakan
 
 #endif

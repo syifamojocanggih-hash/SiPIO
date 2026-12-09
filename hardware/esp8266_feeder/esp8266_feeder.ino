@@ -40,7 +40,7 @@
   #define SERVO_ANGLE_CLOSED 90
 #endif
 #ifndef SERVO_ANGLE_OPEN
-  #define SERVO_ANGLE_OPEN 0
+  #define SERVO_ANGLE_OPEN 65
 #endif
 
 #if defined(ESP32)
@@ -728,7 +728,7 @@ void executeFeeding(int durationMs, const char* source) {
   delay(durationMs);
   Serial.printf("[SERVO] GPIO%d (D1) -> tutup %d deg...\n", PIN_SERVO, SERVO_ANGLE_CLOSED);
   feederServo.write(SERVO_ANGLE_CLOSED); // Kembalikan ke posisi tertutup
-  delay(500);                            // Beri waktu penuh agar servo benar-benar kembali ke posisi tertutup
+  delay(350);                            // Beri waktu agar servo kembali ke posisi tertutup
 
   digitalWrite(PIN_LED_STATUS, HIGH); // Matikan LED
   lastFeedSuccessMillis = millis();
@@ -878,13 +878,13 @@ void loadSchedulesFromFS() {
    schedules[0].id = 1;
     strncpy(schedules[0].timeStr, "07:00", 5);
     schedules[0].timeStr[5] = '\0';
-    schedules[0].durationMs = 2000;
+    schedules[0].durationMs = DEFAULT_FEED_MS;
     schedules[0].enabled = true;
 
     schedules[1].id = 2;
     strncpy(schedules[1].timeStr, "16:30", 5);
     schedules[1].timeStr[5] = '\0';
-    schedules[1].durationMs = 2000;
+    schedules[1].durationMs = DEFAULT_FEED_MS;
     schedules[1].enabled = true;
     return;
   }

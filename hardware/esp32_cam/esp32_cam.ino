@@ -1,10 +1,10 @@
 /**
  * SiPIO - Sistem Pemantau Ikan Otomatis (IoT)
  * Node: ESP32-CAM AI-Thinker Snapshot & Stream Node
- * 
+ *
  * Fitur Utama:
  * 1. Sensor Kamera OmniVision OV2640 dengan Akselerasi PSRAM
- * 2. Pengambilan Snapshot Otomatis Berkala (Resolusi VGA 640x480)
+ * 2. Pengambilan Snapshot Otomatis Berkala (Resolusi SXGA 1280x1024 / HD)
  * 3. Pengunggahan Foto via HTTP POST Multipart/Form-Data ke FastAPI Backend
  * 4. Kompatibilitas dengan Dashboard PWA SiPIO Real-Time
  * 5. Fitur Pengaktifan Lampu Kilat Flash LED (Opsional untuk malam hari)
@@ -265,10 +265,10 @@ bool initCamera() {
 
   // Konfigurasi buffer & XCLK berdasarkan keberadaan memori PSRAM
   if (psramFound()) {
-    Serial.println(F("[PSRAM] Memori PSRAM terdeteksi (4MB). Menggunakan resolusi VGA tinggi."));
+    Serial.println(F("[PSRAM] Memori PSRAM terdeteksi (4MB). Menggunakan resolusi SXGA (HD)."));
     config.xclk_freq_hz = 20000000;
-    config.frame_size   = FRAMESIZE_VGA;  // 640 x 480 (Optimal untuk bandwidth & kejelasan pelet)
-    config.jpeg_quality = 12;             // Nilai 10-14: Kualitas tinggi, kompresi rendah
+    config.frame_size   = FRAMESIZE_SXGA;  // 1280 x 1024 (resolusi tinggi paling stabil untuk OV2640 + PSRAM)
+    config.jpeg_quality = 10;              // Nilai 8-12: makin kecil makin bagus kualitasnya, file makin besar
     config.fb_count     = 2;
     config.fb_location  = CAMERA_FB_IN_PSRAM;
     config.grab_mode    = CAMERA_GRAB_LATEST;
@@ -291,10 +291,10 @@ bool initCamera() {
     delay(120);
   }
 
-  // Jalankan inisialisasi driver kamera (coba ulang 1x dengan XCLK 10MHz bila percobaan pertama gagal)
+  // Jalankan inisialisasi driver kamera (coba ulang 1x dengan resolusi lebih ringan bila percobaan pertama gagal)
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
-    Serial.printf("[KAMERA] Percobaan 1 gagal (Kode error: 0x%x - %s). Mencoba reset PWDN + 10MHz...\n",
+    Serial.printf("[KAMERA] Percobaan 1 gagal (Kode error: 0x%x - %s). Mencoba reset PWDN + resolusi lebih ringan...\n",
                   err, esp_err_to_name(err));
     esp_camera_deinit();
     if (PWDN_GPIO_NUM >= 0) {
@@ -304,6 +304,8 @@ bool initCamera() {
       delay(150);
     }
     config.xclk_freq_hz = 10000000;
+    // Jika gagal di SXGA, turunkan ke XGA (lebih ringan di buffer, masih jauh lebih tajam dari VGA)
+    config.frame_size = FRAMESIZE_XGA; // 1024 x 768
     err = esp_camera_init(&config);
   }
 
@@ -322,6 +324,8 @@ bool initCamera() {
     s->set_whitebal(s, 1);       // Auto White Balance aktif
     s->set_awb_gain(s, 1);       // AWB Gain aktif
     s->set_wb_mode(s, 0);        // Mode Auto
+    s->set_sharpness(s, 1);      // Sedikit tajamkan tepi (0-2) agar detail pelet/sisik lebih terlihat
+    s->set_denoise(s, 1);        // Kurangi noise di resolusi tinggi tanpa membuat gambar terlalu lembek
   }
 
   return true;
@@ -596,7 +600,7 @@ bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
     return false;
   }
 
-  Serial.printf("[KAMERA] Foto berhasil diambil! Ukuran: %u bytes (%dx%d)\n", 
+  Serial.printf("[KAMERA] Foto berhasil diambil! Ukuran: %u bytes (%dx%d)\n",
                 fb->len, fb->width, fb->height);
 
   // 2. Hubungkan ke Server Backend FastAPI SiPIO
@@ -614,7 +618,7 @@ bool captureAndUploadPhoto(const char* areaOverride, bool flashOverride) {
 
   // 3. Susun Payload HTTP Multipart/Form-Data
   String boundary = "----WebKitFormBoundarySiPIOEsp32Cam";
-  
+
   // Field 1: Area ("kolam" atau "hopper")
   String headArea = "--" + boundary + "\r\n" +
                     "Content-Disposition: form-data; name=\"area\"\r\n\r\n" +

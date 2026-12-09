@@ -386,7 +386,7 @@ export function OverviewPage({
     setIsQuickFeeding(true)
     const res = await onTriggerFeed({
       source: 'Manual (Ringkasan)',
-      duration_ms: thresholds?.default_duration_ms || 2000,
+      duration_ms: thresholds?.default_duration_ms || 750,
       result: 'done',
       reason: 'Pemberian pakan cepat dari halaman ringkasan'
     })
@@ -767,10 +767,10 @@ export function OverviewPage({
                   className="hub-feed-pill-btn ready"
                   onClick={handleQuickFeed}
                   disabled={isQuickFeeding}
-                  aria-label="Beri pakan sekarang takaran 5 gram"
+                  aria-label="Beri pakan sekarang"
                 >
                   <Play size={14} fill="currentColor" />
-                  <span>{isQuickFeeding ? 'Memutar Servo...' : 'Beri Pakan (~5g)'}</span>
+                  <span>{isQuickFeeding ? 'Memutar Servo...' : `Beri Pakan (~${Math.max(1, Math.round((thresholds?.default_duration_ms || 750) / 400))}g)`}</span>
                 </button>
               )}
 

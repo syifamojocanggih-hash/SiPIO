@@ -89,7 +89,7 @@ export const api = {
   },
 
   // 3. Trigger Feeding (Servo Motor)
-  async triggerFeed(duration_ms = 2000, source = 'Manual (Dashboard)', bypass_cooldown = null) {
+  async triggerFeed(duration_ms = 750, source = 'Manual (Dashboard)', bypass_cooldown = null) {
     const shouldBypass = bypass_cooldown !== null
       ? Boolean(bypass_cooldown)
       : String(source || '').toLowerCase().includes('manual')

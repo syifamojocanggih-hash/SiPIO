@@ -141,7 +141,7 @@ export function useIoTConnection({
   }, [checkHealth, connectWebSocket])
 
   // Trigger Feed Action (via REST or WebSocket)
-  const triggerRemoteFeed = async (duration_ms = 2000, source = 'Manual (Dashboard)') => {
+  const triggerRemoteFeed = async (duration_ms = 750, source = 'Manual (Dashboard)') => {
     if (backendOnline) {
       return await api.triggerFeed(duration_ms, source)
     } else if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {

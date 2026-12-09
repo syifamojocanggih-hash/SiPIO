@@ -18,7 +18,7 @@ export function ScheduleManager({
 
   // Form states
   const [time, setTime] = useState('07:00')
-  const [duration, setDuration] = useState(2000)
+  const [duration, setDuration] = useState(750)
   const [days, setDays] = useState('Setiap Hari')
 
   // Urutkan jadwal secara kronologis berdasarkan waktu (pagi ke malam, e.g. 07:00, 10:00, 16:30)
@@ -83,7 +83,7 @@ export function ScheduleManager({
   const openAddModal = () => {
     setEditingSchedule(null)
     setTime('07:00')
-    setDuration(2000)
+    setDuration(750)
     setDays('Setiap Hari')
     setIsModalOpen(true)
   }
@@ -338,8 +338,8 @@ export function ScheduleManager({
                   <input
                     id="schedule-duration"
                     type="number"
-                    step="100"
-                    min="500"
+                    step="50"
+                    min="200"
                     max="10000"
                     className="form-input"
                     value={duration}

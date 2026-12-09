@@ -102,8 +102,8 @@ export function SettingsModal({ thresholds, onSave, onClose, triggerHaptic }) {
                 <input
                   id="default_duration_ms"
                   type="number"
-                  step="100"
-                  min="500"
+                  step="50"
+                  min="200"
                   max="10000"
                   className="form-input"
                   value={formData.default_duration_ms}

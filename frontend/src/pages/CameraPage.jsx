@@ -63,7 +63,7 @@ export function CameraPage({
     if (onTriggerFeed) {
       const res = await onTriggerFeed({
         source: 'Manual (Kamera)',
-        duration_ms: thresholds?.default_duration_ms || 2000,
+        duration_ms: thresholds?.default_duration_ms || 750,
         result: 'done',
         reason: 'Pemberian pakan & observasi visual dari halaman Kamera'
       })

@@ -75,12 +75,12 @@ const char* TOPIC_THRESHOLDS  = "fish/feeder01/cfg/thresholds";
 #define TELEMETRY_INTERVAL_MS 5000 
 
 // Batas durasi pakan pengaman (milidetik)
-#define MIN_FEED_DURATION_MS  500
+#define MIN_FEED_DURATION_MS  200
 #define MAX_FEED_DURATION_MS  5000
-#define DEFAULT_FEED_MS       2000
+#define DEFAULT_FEED_MS       750
 
 // Sudut bukaan motor servo pelet (derajat)
 #define SERVO_ANGLE_CLOSED    90
-#define SERVO_ANGLE_OPEN      0
+#define SERVO_ANGLE_OPEN      65
 
 #endif // SIPIO_CONFIG_H

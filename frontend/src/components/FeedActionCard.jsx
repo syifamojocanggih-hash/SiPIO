@@ -12,7 +12,7 @@ export function FeedActionCard({
   scheduleTodayStats,
   vacationMode
 }) {
-  const [duration, setDuration] = useState(thresholds.default_duration_ms || 2000)
+  const [duration, setDuration] = useState(thresholds.default_duration_ms || 750)
   const [feedingState, setFeedingState] = useState('idle') // idle | sending | active | completed
   const [remainingTime, setRemainingTime] = useState(0)
 
@@ -108,7 +108,7 @@ export function FeedActionCard({
                 Durasi Buka Servo Feeder:
               </label>
               <div className="duration-selector" role="radiogroup" aria-label="Pilih durasi putaran servo">
-                {[1000, 2000, 3000].map((dur) => (
+                {[500, 750, 1000].map((dur) => (
                   <button
                     key={dur}
                     type="button"
@@ -117,7 +117,7 @@ export function FeedActionCard({
                     disabled={feedingState !== 'idle'}
                   >
                     <span className="duration-btn-ms">{dur} ms</span>
-                    <span className="duration-btn-g">~{(dur / 400).toFixed(0)}g</span>
+                    <span className="duration-btn-g">~{(dur / 400).toFixed(1).replace(/\.0$/, '')}g</span>
                   </button>
                 ))}
               </div>
