@@ -95,9 +95,6 @@ export function VacationModeCard({
           <div>
             <h2 className="card-title">
               <span>Mode Liburan Akuarium</span>
-              {vacationMode?.enabled && (
-                <span className="vacation-badge active">Sedang Aktif</span>
-              )}
             </h2>
             <p className="card-subtitle">
               Pemeriksaan otomatis ketersediaan pakan & pengaman kualitas air saat bepergian keluar kota
@@ -156,13 +153,6 @@ export function VacationModeCard({
                 {isWaterLow ? 'Sensor float switch aktif menahan pakan' : 'Float switch mendeteksi air cukup'}
               </span>
             </div>
-          </div>
-
-          <div className="vacation-active-alert">
-            <ShieldCheck size={18} className="text-emerald flex-shrink-0" />
-            <p>
-              <strong>Mode Liburan Berjalan Lancar:</strong> Jadwal otomatis tetap berjalan mandiri di memori lokal perangkat. Porsi pakan dikurangi 20% secara otomatis agar air akuarium tetap jernih dan kadar amonia stabil selama Anda tidak ada di rumah.
-            </p>
           </div>
         </div>
       ) : (

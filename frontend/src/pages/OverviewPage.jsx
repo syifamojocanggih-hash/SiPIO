@@ -4,8 +4,6 @@ import {
   CameraOff,
   RefreshCw,
   Maximize2,
-  Thermometer,
-  Waves,
   Play,
   ArrowUpRight,
   Wifi,
@@ -371,12 +369,6 @@ export function OverviewPage({
   const baseSrc = activeArea === 'kolam' ? '/camera/pond_latest.jpg' : '/camera/hopper_latest.jpg'
   const currentImageSrc = `${baseSrc}?t=${cacheBuster}`
 
-  // Evaluasi suhu air
-  const hasTempReading = typeof telemetry?.temp === 'number' && telemetry.temp > 0
-  const isTempCold = hasTempReading && telemetry.temp < thresholds.temp_min
-  const isTempHot = hasTempReading && telemetry.temp > thresholds.temp_max
-  const isTempOutOfRange = isTempCold || isTempHot
-
   // Evaluasi level air
   const isWaterOk = Boolean(telemetry.level_ok)
 
@@ -558,7 +550,7 @@ export function OverviewPage({
                 </div>
               </div>
 
-              {/* Konten Judul & Chip Telemetri di Area Bawah Gradasi */}
+              {/* Konten Judul di Area Bawah Gradasi */}
               <div className="hub-camera-bottom-content">
                 <div className="hub-camera-title-group">
                   <h2 className="hub-camera-title">
@@ -572,21 +564,6 @@ export function OverviewPage({
                     <span>Halaman Kamera</span>
                     <ArrowUpRight size={14} />
                   </button>
-                </div>
-
-                <div className="hub-camera-chips">
-                  <span className="hub-inline-chip">
-                    <Thermometer size={14} className={isTempOutOfRange ? 'text-amber' : 'text-cyan'} />
-                    <span>{hasTempReading ? `${telemetry.temp.toFixed(1)}°C` : '--.-°C'}</span>
-                  </span>
-                  <span className="hub-inline-chip">
-                    <Waves size={14} className={isWaterOk ? 'text-emerald' : 'text-rose'} />
-                    <span>{isWaterOk ? 'Air Normal' : 'Air Rendah'}</span>
-                  </span>
-                  <span className="hub-inline-chip">
-                    <Camera size={14} className="text-cyan" />
-                    <span>{activeArea === 'kolam' ? 'Permukaan Air' : 'Isi Pelet'}</span>
-                  </span>
                 </div>
               </div>
             </div>
@@ -666,7 +643,7 @@ export function OverviewPage({
             <div className="hub-rail-header">
               <div>
                 <h3 className="hub-rail-title">Pakan &amp; Stok Hopper</h3>
-                <span className="hub-rail-subtitle">Dispenser &amp; sensor IR batas 3 cm</span>
+                <span className="hub-rail-subtitle">Dispenser &amp; sensor IR batas 65 mm</span>
               </div>
             </div>
 
@@ -687,7 +664,7 @@ export function OverviewPage({
                 </div>
               </div>
 
-              {/* Bagian 2: Status Stok Pakan (Sensor IR 3 cm) */}
+              {/* Bagian 2: Status Stok Pakan (Sensor IR 65 mm) */}
               <div
                 className={`hub-feed-subpanel ir-stock ${
                   telemetry.feed_ok === false
@@ -728,9 +705,9 @@ export function OverviewPage({
                 </span>
                 <span className="hub-ir-status-desc">
                   {telemetry.feed_ok === false
-                    ? 'Kosong > 3 cm · Segera isi'
+                    ? 'Kosong > 65 mm · Segera isi'
                     : telemetry.feed_ok === true
-                      ? 'Terdeteksi <= 3 cm'
+                      ? 'Terdeteksi <= 65 mm'
                       : hopperStock
                         ? `Estimasi ~${hopperStock.currentGrams}g`
                         : 'Cek sensor D6'}

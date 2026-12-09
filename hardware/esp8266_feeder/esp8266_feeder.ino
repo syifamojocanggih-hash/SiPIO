@@ -42,6 +42,9 @@
 #ifndef SERVO_ANGLE_OPEN
   #define SERVO_ANGLE_OPEN 65
 #endif
+#ifndef IR_DETECT_DISTANCE_MM
+  #define IR_DETECT_DISTANCE_MM 65
+#endif
 
 #if defined(ESP32)
 // Wrapper PWM Servo 50Hz berbasis LEDC bawaan ESP32 Core 3.x (tanpa bentrok library Servo AVR)
@@ -219,8 +222,8 @@ void setup() {
 #endif
   pinMode(PIN_LED_STATUS, OUTPUT);
   digitalWrite(PIN_LED_STATUS, HIGH); // LED Builtin ESP8266 Active Low
-  Serial.printf("[IR FEED] Sensor pakan FC-51 aktif di GPIO%d (D6), ambang jarak <= %dcm.\n",
-                PIN_IR_FEED, IR_DETECT_DISTANCE_CM);
+  Serial.printf("[IR FEED] Sensor pakan FC-51 aktif di GPIO%d (D6), ambang jarak <= %dmm.\n",
+                PIN_IR_FEED, IR_DETECT_DISTANCE_MM);
   Serial.printf("[BUTTON] Tombol hardware pakan manual aktif di GPIO%d / D7 (dan FLASH/BOOT GPIO%d).\n",
                 PIN_FEED_BUTTON, PIN_BUILTIN_BUTTON);
   int initBtnRaw = digitalRead(PIN_FEED_BUTTON);
@@ -636,17 +639,17 @@ void checkHardwareButton() {
 
 // -------------------------------------------------------------
 // Cek Ketersediaan Pakan di Hopper via Sensor IR FC-51 (GPIO12 / D6)
-// Bila tidak ada makanan terdeteksi dalam jarak <= 3 cm -> dianggap Pakan Habis
+// Bila tidak ada benda/makanan terdeteksi dalam jarak <= 65 mm -> dianggap Pakan Habis
 // -------------------------------------------------------------
 bool isFeedStockAvailable() {
   int hits = 0;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 5; i++) {
     int raw = digitalRead(PIN_IR_FEED);
     bool detected = IR_FEED_ACTIVE_LOW ? (raw == LOW) : (raw == HIGH);
     if (detected) hits++;
     delay(3);
   }
-  bool available = (hits >= 2);
+  bool available = (hits >= 3);
   lastFeedStockOk = available;
   return available;
 }
@@ -833,7 +836,7 @@ void sendTelemetry() {
     }
   }
 
-  // 2. Baca status pelampung air & sensor IR stok pakan (batas 3 cm)
+  // 2. Baca status pelampung air & sensor IR stok pakan (batas 65 mm)
   bool levelOk = isWaterLevelSafe();
   bool feedOk = isFeedStockAvailable();
 
@@ -847,6 +850,7 @@ void sendTelemetry() {
   doc["level_ok"] = levelOk;
   doc["feed_ok"] = feedOk;
   doc["feed_empty"] = !feedOk;
+  doc["ir_threshold_mm"] = IR_DETECT_DISTANCE_MM;
   doc["rssi"] = rssi;
   doc["uptime"] = millis() / 1000;
 
@@ -858,12 +862,12 @@ void sendTelemetry() {
   }
 
   if (hasValidTemperature) {
-    Serial.printf("[TELEMETRI] Suhu: %.1f°C | Air: %s | Pakan(IR %dcm): %s | WiFi: %d dBm\n",
-                  lastTemperature, levelOk ? "AMAN" : "RENDAH", IR_DETECT_DISTANCE_CM,
+    Serial.printf("[TELEMETRI] Suhu: %.1f°C | Air: %s | Pakan(IR %dmm): %s | WiFi: %d dBm\n",
+                  lastTemperature, levelOk ? "AMAN" : "RENDAH", IR_DETECT_DISTANCE_MM,
                   feedOk ? "ADA" : "HABIS", rssi);
   } else {
-    Serial.printf("[TELEMETRI] Suhu: TIDAK TERDETEKSI | Air: %s | Pakan(IR %dcm): %s | WiFi: %d dBm\n",
-                  levelOk ? "AMAN" : "RENDAH", IR_DETECT_DISTANCE_CM,
+    Serial.printf("[TELEMETRI] Suhu: TIDAK TERDETEKSI | Air: %s | Pakan(IR %dmm): %s | WiFi: %d dBm\n",
+                  levelOk ? "AMAN" : "RENDAH", IR_DETECT_DISTANCE_MM,
                   feedOk ? "ADA" : "HABIS", rssi);
   }
 }

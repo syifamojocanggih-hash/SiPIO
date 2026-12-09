@@ -266,18 +266,18 @@ export function FeedActionCard({
               </div>
             </div>
 
-            {/* 5. Status Stok Pakan Sensor IR (Batas 3 cm) */}
+            {/* 5. Status Stok Pakan Sensor IR (Batas 65 mm) */}
             <div className="feeder-hero-stat-card" style={{ gridColumn: '1 / -1' }}>
               <div className="feeder-stat-card-top">
-                <span className="stat-chip-label">Stok Pakan (Sensor IR 3 cm · D6)</span>
+                <span className="stat-chip-label">Stok Pakan (Sensor IR 65 mm · D6)</span>
                 <Package size={15} className={!hasIrFeedSensor ? 'text-dim' : isFeedEmptyIr ? 'text-rose' : 'text-emerald'} />
               </div>
               <div className={`stat-chip-val ${!hasIrFeedSensor ? 'text-dim' : isFeedEmptyIr ? 'text-rose' : 'text-emerald'}`}>
                 {!hasIrFeedSensor
                   ? 'Menunggu Pembacaan Sensor IR'
                   : isFeedEmptyIr
-                    ? 'Pakan Habis (Kosong > 3 cm)'
-                    : 'Pakan Tersedia (Terdeteksi <= 3 cm)'}
+                    ? 'Pakan Habis (Kosong > 65 mm)'
+                    : 'Pakan Tersedia (Terdeteksi <= 65 mm)'}
               </div>
               <div className="feeder-stat-bar-track">
                 <div

@@ -47,10 +47,10 @@ const char* TOPIC_THRESHOLDS  = "fish/feeder01/cfg/thresholds";
 #define PIN_SERVO           5   // D1 pada NodeMCU (GPIO5)
 
 // Sensor Jarak IR FC-51 Pendeteksi Stok Pakan (Pin D6 / GPIO12)
-// Kalibrasi trimpot modul FC-51 di jarak 3 cm: LOW = ada makanan, HIGH (>3 cm kosong) = pakan habis
-#define PIN_IR_FEED         12  // D6 pada NodeMCU (GPIO12)
-#define IR_FEED_ACTIVE_LOW  true
-#define IR_DETECT_DISTANCE_CM 3
+// Kalibrasi trimpot modul FC-51 di jarak 65 mm: LOW = ada benda/makanan, HIGH (>65 mm kosong) = pakan habis
+#define PIN_IR_FEED           12  // D6 pada NodeMCU (GPIO12)
+#define IR_FEED_ACTIVE_LOW    true
+#define IR_DETECT_DISTANCE_MM 65
 
 // LED Indikator Status & Aktivitas Pakan
 #define PIN_LED_STATUS      2   // D4 pada NodeMCU (GPIO2 / Builtin LED)

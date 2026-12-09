@@ -23,9 +23,9 @@ const char* TOPIC_THRESHOLDS  = "fish/feeder01/cfg/thresholds";
 #define FLOAT_ACTIVE_LOW    false // false: HIGH = air aman, LOW = air rendah (dibalik)
 #define PIN_SERVO           5
 #define PIN_LED_STATUS      2
-#define PIN_IR_FEED         12    // Sensor IR FC-51 pendeteksi pakan (D6 NodeMCU / GPIO12)
-#define IR_FEED_ACTIVE_LOW  true  // true: OUT=LOW saat ada makanan <= 3cm, HIGH (>3cm kosong) = pakan habis
-#define IR_DETECT_DISTANCE_CM 3   // Jarak acuan kalibrasi trimpot FC-51 (cm)
+#define PIN_IR_FEED           12    // Sensor IR FC-51 pendeteksi pakan (D6 NodeMCU / GPIO12)
+#define IR_FEED_ACTIVE_LOW    true  // true: OUT=LOW saat ada benda/pakan <= 65mm, HIGH (>65mm kosong) = pakan habis
+#define IR_DETECT_DISTANCE_MM 65    // Jarak acuan kalibrasi trimpot FC-51 (mm)
 #define PIN_FEED_BUTTON     13    // Tombol fisik pakan manual (D7 NodeMCU / GPIO13 ESP32, ke GND)
 #define BUTTON_ACTIVE_LOW   true
 #define USE_BUILTIN_BOOT_BTN true // Izinkan tombol FLASH/BOOT bawaan board (GPIO0) untuk pakan manual

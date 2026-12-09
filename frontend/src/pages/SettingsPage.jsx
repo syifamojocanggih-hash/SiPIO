@@ -4,15 +4,11 @@ import {
   Sliders,
   ShieldCheck,
   Save,
-  RotateCcw,
   Sun,
   Wifi,
   CheckCircle2,
-  Database,
   Bell,
-  Volume2,
-  LogOut,
-  User
+  Volume2
 } from 'lucide-react'
 import { WS_URL } from '../services/api'
 
@@ -26,16 +22,12 @@ export function SettingsPage({
   espStatus,
   camStatus,
   backendConnection,
-  onResetCooldown,
-  onResetData,
   triggerHaptic,
   alertPrefs,
   notifPermission,
   onToggleBrowserNotif,
   onToggleSoundAlert,
-  onTestAlertNotification,
-  authUser,
-  onLogout
+  onTestAlertNotification
 }) {
   const [formData, setFormData] = useState({ ...thresholds })
   const [saveSuccess, setSaveSuccess] = useState(false)
@@ -288,9 +280,6 @@ export function SettingsPage({
                 <Sun size={18} className="text-cyan" />
                 Preferensi Tampilan & Pengguna
               </h2>
-              <p className="card-subtitle">
-                Sesuaikan tema kontras tinggi untuk pengamatan di bawah sinar matahari luar ruangan
-              </p>
             </div>
           </div>
 
@@ -361,7 +350,6 @@ export function SettingsPage({
                 <Wifi size={18} className="text-cyan" />
                 Integrasi Jaringan &amp; Perangkat Akuarium
               </h2>
-              <p className="card-subtitle">Status kanal komunikasi perangkat dispenser, kamera, dan server backend</p>
             </div>
           </div>
 
@@ -398,67 +386,6 @@ export function SettingsPage({
               </span>
             </div>
           </div>
-        </div>
-
-        {/* Section 6: Pemeliharaan Data & Kalibrasi */}
-        <div className="card settings-card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">
-                <Database size={18} className="text-cyan" />
-                Pemeliharaan & Manajemen Data
-              </h2>
-              <p className="card-subtitle">Alat reset jeda keamanan dan data simulasi</p>
-            </div>
-          </div>
-
-          <div className="maintenance-actions-row">
-            <button
-              type="button"
-              className="btn-outline-warning"
-              onClick={() => {
-                if (window.confirm('Reset status cooldown pakan sekarang? (Tombol beri pakan akan langsung siap digunakan)')) {
-                  onResetCooldown()
-                }
-              }}
-            >
-              <RotateCcw size={16} />
-              <span>Reset Cooldown Pakan Sekarang</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-outline-danger"
-              onClick={() => {
-                if (window.confirm('PERINGATAN: Kembalikan semua data ke kondisi simulasi awal pabrik? Log dan jadwal yang tersimpan di localStorage akan di-reset.')) {
-                  onResetData()
-                }
-              }}
-            >
-              <RotateCcw size={16} />
-              <span>Reset Semua Data ke Default</span>
-            </button>
-          </div>
-
-          {authUser && onLogout && (
-            <div className="theme-toggle-row" style={{ marginTop: '14px' }}>
-              <div className="theme-toggle-info">
-                <span className="theme-current-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <User size={15} className="text-cyan" />
-                  Akun Aktif: <strong>{authUser.name}</strong>
-                </span>
-                <p className="theme-current-desc">{authUser.email}</p>
-              </div>
-              <button
-                type="button"
-                className="btn-outline-danger"
-                onClick={onLogout}
-              >
-                <LogOut size={15} />
-                <span>Keluar</span>
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Submit Bar */}

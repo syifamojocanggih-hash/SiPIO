@@ -173,9 +173,9 @@ export function CameraPage({
               Stok Pelet:{' '}
               <strong className={telemetry?.feed_ok === false ? 'text-rose' : ''}>
                 {telemetry?.feed_ok === false
-                  ? 'Habis (IR >3cm)'
+                  ? 'Habis (IR >65mm)'
                   : telemetry?.feed_ok === true
-                    ? 'Tersedia (IR <=3cm)'
+                    ? 'Tersedia (IR <=65mm)'
                     : `${hopperStock?.currentGrams ?? 0}g`}
               </strong>
             </span>

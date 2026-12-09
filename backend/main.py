@@ -72,7 +72,7 @@ LEGACY_TOPIC_SCHEDULES = "sipio/feeder/schedules"
 class TelemetryData(BaseModel):
     temp: float = Field(0.0, description="Suhu air kolam dari sensor DS18B20 (°C)")
     level_ok: bool = Field(True, description="Level air kolam aman (Float Switch GPIO14)")
-    feed_ok: Optional[bool] = Field(None, description="Ketersediaan pakan dari sensor IR FC-51 GPIO12 (True = ada <=3cm, False = habis)")
+    feed_ok: Optional[bool] = Field(None, description="Ketersediaan pakan dari sensor IR FC-51 GPIO12 (True = ada <=65mm, False = habis)")
     rssi: int = Field(0, description="Kekuatan sinyal WiFi ESP8266 (dBm)")
     esp_online: bool = Field(False, description="Status online modul feeder ESP8266")
     cam_online: bool = Field(False, description="Status online modul kamera ESP32-CAM")
@@ -938,30 +938,23 @@ def reset_feed_cooldown():
 # -------------------------------------------------------------
 # ESP32-CAM Snapshot Endpoints
 # -------------------------------------------------------------
-def cleanup_old_snapshots(max_per_area: int = 1):
-    """Pembersihan otomatis snapshot lama (batasi maksimal 1 arsip terbaru per area agar tidak menumpuk)"""
+def cleanup_old_snapshots(max_total: int = 10):
+    """Pembersihan otomatis snapshot lama (simpan maksimal 10 foto arsip terbaru tanpa menghapus foto yang sedang disimpan)"""
     try:
-        seven_days_ago_s = time.time() - (7 * 86400)
         for folder in [FRONTEND_CAMERA_DIR, BACKEND_STATIC_CAMERA_DIR]:
             if not folder.exists():
                 continue
-            for p in folder.glob("*.jpg"):
-                if p.name not in ["pond_latest.jpg", "hopper_latest.jpg"]:
-                    if p.stat().st_mtime < seven_days_ago_s:
-                        p.unlink(missing_ok=True)
-                        logger.info(f"Snapshot lama dihapus: {p.name}")
-
-            for prefix in ["pond_", "hopper_"]:
-                archives = sorted(
-                    [
-                        p for p in folder.glob(f"{prefix}*.jpg")
-                        if p.name not in ["pond_latest.jpg", "hopper_latest.jpg"]
-                    ],
-                    key=lambda item: item.stat().st_mtime,
-                    reverse=True
-                )
-                for stale in archives[max_per_area:]:
-                    stale.unlink(missing_ok=True)
+            archives = sorted(
+                [
+                    p for p in folder.glob("*.jpg")
+                    if p.name not in ["pond_latest.jpg", "hopper_latest.jpg"]
+                ],
+                key=lambda item: item.stat().st_mtime,
+                reverse=True
+            )
+            for stale in archives[max_total:]:
+                stale.unlink(missing_ok=True)
+                logger.info(f"Snapshot lama (>10 terbaru) dihapus: {stale.name}")
     except Exception as e:
         logger.warning(f"Gagal membersihkan snapshot lama: {e}")
 
@@ -1019,9 +1012,8 @@ async def upload_camera_image(
     except Exception as e:
         logger.warning(f"Gagal menyalin foto ke arsip backend: {e}")
 
-    # Simpan hanya 1 riwayat terbaru per area di tabel camera_snapshots agar tidak menumpuk
+    # Pertahankan riwayat foto yang sudah ada dan simpan maksimal 10 foto terbaru
     try:
-        db.query(CameraSnapshotModel).filter(CameraSnapshotModel.area == area_clean).delete(synchronize_session=False)
         snap = CameraSnapshotModel(
             device_id="feeder01",
             ts=time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1031,11 +1023,21 @@ async def upload_camera_image(
         )
         db.add(snap)
         db.commit()
+
+        all_snaps = db.query(CameraSnapshotModel).order_by(CameraSnapshotModel.id.desc()).all()
+        for old_snap in all_snaps[10:]:
+            old_name = Path(old_snap.image_path or "").name
+            if old_name and old_name not in ["pond_latest.jpg", "hopper_latest.jpg"]:
+                for folder in [FRONTEND_CAMERA_DIR, BACKEND_STATIC_CAMERA_DIR]:
+                    (folder / old_name).unlink(missing_ok=True)
+            db.delete(old_snap)
+        if len(all_snaps) > 10:
+            db.commit()
     except Exception as db_err:
         logger.warning(f"Gagal mencatat snapshot ke DB: {db_err}")
 
-    # Jalankan pembersihan berkala (simpan maks 1 arsip per area)
-    cleanup_old_snapshots(max_per_area=1)
+    # Jalankan pembersihan berkala (simpan maks 10 arsip terbaru)
+    cleanup_old_snapshots(max_total=10)
 
     # Set status modul kamera online
     global cam_last_seen_ms
@@ -1280,7 +1282,7 @@ async def poll_camera_command():
 @app.get("/api/camera/history")
 def get_camera_history(
     area: Optional[str] = Query(None, description="Filter area: 'kolam' atau 'hopper'"),
-    limit: int = Query(12, ge=1, le=50),
+    limit: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db)
 ):
     """Mengembalikan riwayat tangkapan foto ESP32-CAM dari database"""

@@ -1,13 +1,28 @@
-import React, { useState } from 'react'
-import { FileText, Download, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react'
+import React, { useState, useEffect } from 'react'
+import { FileText, Download, CheckCircle2, AlertTriangle, XCircle, History, X } from 'lucide-react'
+
+const MAX_PREVIEW_LOGS = 6
 
 export function FeedLogs({ logs }) {
   const [filterResult, setFilterResult] = useState('all')
+  const [showAllModal, setShowAllModal] = useState(false)
+
+  useEffect(() => {
+    if (!showAllModal) return
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setShowAllModal(false)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showAllModal])
 
   const filteredLogs = logs.filter((log) => {
     if (filterResult === 'all') return true
     return log.result === filterResult
   })
+
+  const previewLogs = filteredLogs.slice(0, MAX_PREVIEW_LOGS)
+  const hasMoreLogs = filteredLogs.length > MAX_PREVIEW_LOGS
 
   // Export CSV handler (D-09)
   const handleExportCSV = () => {
@@ -61,6 +76,54 @@ export function FeedLogs({ logs }) {
     )
   }
 
+  const renderFilterSelect = (ariaLabel) => (
+    <select
+      className="form-input"
+      style={{ minHeight: '38px', padding: '4px 10px', fontSize: '0.8rem' }}
+      value={filterResult}
+      onChange={(e) => setFilterResult(e.target.value)}
+      aria-label={ariaLabel}
+    >
+      <option value="all">Semua Status</option>
+      <option value="done">Hanya Selesai</option>
+      <option value="skipped">Hanya Ditunda</option>
+      <option value="failed">Hanya Gagal</option>
+    </select>
+  )
+
+  const renderLogsTable = (rows, ariaLabel) => (
+    <table className="logs-table" aria-label={ariaLabel}>
+      <thead>
+        <tr>
+          <th scope="col">Waktu</th>
+          <th scope="col">Pemicu</th>
+          <th scope="col">Durasi</th>
+          <th scope="col">Hasil</th>
+          <th scope="col">Alasan / Catatan</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.length === 0 ? (
+          <tr>
+            <td colSpan={5} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+              Tidak ada catatan riwayat pemberian pakan sesuai filter.
+            </td>
+          </tr>
+        ) : (
+          rows.map((log) => (
+            <tr key={log.id}>
+              <td style={{ fontVariantNumeric: 'tabular-nums' }}>{log.timestamp}</td>
+              <td>{log.source}</td>
+              <td style={{ fontVariantNumeric: 'tabular-nums' }}>{log.duration_ms} ms</td>
+              <td>{getStatusBadge(log.result)}</td>
+              <td className="text-muted">{log.reason || '-'}</td>
+            </tr>
+          ))
+        )}
+      </tbody>
+    </table>
+  )
+
   return (
     <article className="card">
       <div className="card-header">
@@ -73,19 +136,7 @@ export function FeedLogs({ logs }) {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          {/* Filter dropdown */}
-          <select
-            className="form-input"
-            style={{ minHeight: '38px', padding: '4px 10px', fontSize: '0.8rem' }}
-            value={filterResult}
-            onChange={(e) => setFilterResult(e.target.value)}
-            aria-label="Filter status hasil pakan"
-          >
-            <option value="all">Semua Status</option>
-            <option value="done">Hanya Selesai</option>
-            <option value="skipped">Hanya Ditunda</option>
-            <option value="failed">Hanya Gagal</option>
-          </select>
+          {renderFilterSelect('Filter status hasil pakan')}
 
           {/* Export CSV button (D-09) */}
           <button
@@ -103,37 +154,73 @@ export function FeedLogs({ logs }) {
       </div>
 
       <div className="table-responsive">
-        <table className="logs-table" aria-label="Tabel Riwayat Pemberian Pakan">
-          <thead>
-            <tr>
-              <th scope="col">Waktu</th>
-              <th scope="col">Pemicu</th>
-              <th scope="col">Durasi</th>
-              <th scope="col">Hasil</th>
-              <th scope="col">Alasan / Catatan</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredLogs.length === 0 ? (
-              <tr>
-                <td colSpan={5} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                  Tidak ada catatan riwayat pemberian pakan sesuai filter.
-                </td>
-              </tr>
-            ) : (
-              filteredLogs.map((log) => (
-                <tr key={log.id}>
-                  <td style={{ fontVariantNumeric: 'tabular-nums' }}>{log.timestamp}</td>
-                  <td>{log.source}</td>
-                  <td style={{ fontVariantNumeric: 'tabular-nums' }}>{log.duration_ms} ms</td>
-                  <td>{getStatusBadge(log.result)}</td>
-                  <td className="text-muted">{log.reason || '-'}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+        {renderLogsTable(previewLogs, 'Tabel Riwayat Pemberian Pakan')}
       </div>
+
+      {hasMoreLogs && (
+        <div className="feed-logs-footer">
+          <span className="feed-logs-count">
+            Menampilkan {previewLogs.length} dari {filteredLogs.length} riwayat
+          </span>
+          <button
+            type="button"
+            className="feed-logs-all-btn"
+            onClick={() => setShowAllModal(true)}
+          >
+            <History size={15} />
+            <span>Cek Semua Riwayat ({filteredLogs.length})</span>
+          </button>
+        </div>
+      )}
+
+      {showAllModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowAllModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="all-feed-logs-title"
+        >
+          <div className="modal-box feed-logs-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <History size={20} className="text-cyan" />
+                <h3 id="all-feed-logs-title" style={{ fontSize: '1.05rem', fontWeight: '700', margin: 0 }}>
+                  Semua Riwayat Pemberian Pakan ({filteredLogs.length})
+                </h3>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {renderFilterSelect('Filter semua riwayat hasil pakan')}
+                <button
+                  type="button"
+                  className="camera-btn"
+                  style={{ minHeight: '38px', padding: '6px 12px' }}
+                  onClick={handleExportCSV}
+                  aria-label="Unduh seluruh log ke format CSV"
+                >
+                  <Download size={14} />
+                  <span>Ekspor CSV</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setShowAllModal(false)}
+                  aria-label="Tutup modal semua riwayat"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="modal-body feed-logs-modal-body">
+              <div className="table-responsive feed-logs-modal-scroll">
+                {renderLogsTable(filteredLogs, 'Tabel Semua Riwayat Pemberian Pakan')}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </article>
   )
 }

@@ -223,19 +223,17 @@ export default function App() {
     } catch {}
   }, [aquariumCare])
 
-  // Riwayat Galeri Snapshot Kamera (Maksimal 1 foto terbaru per area agar tidak menumpuk)
+  // Riwayat Galeri Snapshot Kamera (Simpan hingga 10 foto terbaru)
   const [snapshotHistory, setSnapshotHistory] = useState(() => {
     const raw = readStoredJson('sipio_snapshots', [])
-    const deduped = []
-    const seenAreas = new Set()
+    const unique = []
+    const seenSrc = new Set()
     for (const item of raw) {
-      if (!item || !item.src) continue
-      const areaKey = item.area || 'kolam'
-      if (seenAreas.has(areaKey)) continue
-      seenAreas.add(areaKey)
-      deduped.push(item)
+      if (!item || !item.src || seenSrc.has(item.src)) continue
+      seenSrc.add(item.src)
+      unique.push(item)
     }
-    return deduped.slice(0, 2)
+    return unique.slice(0, 10)
   })
 
   useEffect(() => {
@@ -360,13 +358,7 @@ export default function App() {
       )
       if (isDuplicate) return prev
 
-      const nextAll = [entry, ...prev]
-      const areaCount = {}
-      return nextAll.filter((item) => {
-        const key = item.area || 'kolam'
-        areaCount[key] = (areaCount[key] || 0) + 1
-        return areaCount[key] <= 1
-      })
+      return [entry, ...prev].slice(0, 10)
     })
   }, [])
 
@@ -923,7 +915,7 @@ export default function App() {
       id: 'alert_ir_feed_empty',
       type: 'danger',
       title: 'Pakan Habis (Sensor IR)',
-      message: 'Sensor IR tidak mendeteksi makanan dalam jarak 3 cm. Segera isi ulang wadah pakan (hopper).'
+      message: 'Sensor IR tidak mendeteksi benda/makanan dalam jarak 65 mm. Segera isi ulang wadah pakan (hopper).'
     })
   } else if (
     (telemetry.feed_ok === null || telemetry.feed_ok === undefined) &&
