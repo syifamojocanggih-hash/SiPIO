@@ -81,6 +81,6 @@ const char* TOPIC_THRESHOLDS  = "fish/feeder01/cfg/thresholds";
 
 // Sudut bukaan motor servo pelet (derajat)
 #define SERVO_ANGLE_CLOSED    90
-#define SERVO_ANGLE_OPEN      65
+#define SERVO_ANGLE_OPEN      0
 
 #endif // SIPIO_CONFIG_H

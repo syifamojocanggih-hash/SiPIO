@@ -146,7 +146,7 @@ export function TempChart({
         <div className="svg-chart-wrapper">
           <svg
             viewBox={`0 0 ${width} ${height}`}
-            style={{ width: '100%', height: isHubVariant ? '100%' : 'auto', maxHeight: '100%', overflow: 'visible' }}
+            style={{ width: '100%', height: 'auto', maxHeight: '100%', overflow: 'visible' }}
             role="img"
             aria-label="Grafik kurva tren suhu air terhadap waktu"
           >

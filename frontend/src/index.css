@@ -3913,7 +3913,7 @@ input:checked + .slider:before {
 
 @media (min-width: 1024px) {
   .temp-analysis-grid {
-    grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.95fr);
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
   }
 }
 
@@ -3925,29 +3925,35 @@ input:checked + .slider:before {
 
 .temp-analysis-grid .chart-container {
   width: 100%;
+  height: 100%;
   justify-content: space-between;
 }
 
 .temp-analysis-grid .svg-chart-wrapper {
   flex: 1;
-  min-height: 240px;
+  min-height: 230px;
   height: auto;
   display: flex;
   align-items: center;
 }
 
-.temp-side-stack {
+.temp-fish-card {
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  min-width: 0;
+  justify-content: space-between;
 }
 
-.temp-side-stack .fish-preset-row {
+.temp-fish-card .fish-preset-list {
+  flex: 1;
+  justify-content: space-between;
+}
+
+.temp-fish-card .fish-preset-row {
   padding: 10px 12px;
 }
 
-.temp-side-stack .fish-preset-btn {
+.temp-fish-card .fish-preset-btn {
   min-height: 36px;
   min-width: 84px;
   padding: 6px 12px;
@@ -4733,7 +4739,8 @@ input:checked + .slider:before {
 @media (min-width: 1024px) {
   .overview-hub-grid {
     grid-template-columns: minmax(0, 1.8fr) minmax(305px, 0.95fr);
-    gap: 26px;
+    gap: 24px;
+    align-items: stretch;
   }
 }
 
@@ -4742,20 +4749,25 @@ input:checked + .slider:before {
   flex-direction: column;
   min-width: 0;
   border-radius: 24px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
   background: linear-gradient(
     180deg,
     transparent 0%,
     rgba(241, 245, 249, 0.45) 65%,
-    rgba(248, 250, 252, 0) 100%
+    rgba(248, 250, 252, 0.8) 100%
   );
 }
 
 [data-theme='dark'] .overview-hub-left {
+  border-color: rgba(148, 163, 184, 0.14);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   background: linear-gradient(
     180deg,
     transparent 0%,
     rgba(16, 23, 44, 0.65) 55%,
-    rgba(9, 14, 28, 0.2) 100%
+    rgba(11, 17, 34, 0.72) 100%
   );
 }
 
@@ -4991,21 +5003,35 @@ input:checked + .slider:before {
 /* Seamless Tren Suhu Panel directly beneath Camera */
 .hub-temp-wrapper {
   width: 100%;
+  flex: 1;
+  display: flex;
 }
 
 .hub-temp-panel {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 14px;
-  padding: 14px 22px 24px;
+  width: 100%;
+  flex: 1;
+  padding: 18px 22px 22px;
   border-radius: 0 0 24px 24px;
   background: linear-gradient(
     180deg,
     var(--bg-base) 0%,
-    rgba(255, 255, 255, 0.72) 45%,
-    rgba(241, 245, 249, 0.15) 100%
+    rgba(255, 255, 255, 0.85) 55%,
+    rgba(241, 245, 249, 0.55) 100%
   );
   border-top: none;
+}
+
+.hub-temp-panel .svg-chart-wrapper {
+  flex: 1;
+  height: auto;
+  min-height: 195px;
+  max-height: 270px;
+  display: flex;
+  align-items: center;
 }
 
 .hub-temp-panel .card-header {

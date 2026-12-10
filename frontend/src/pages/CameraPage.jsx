@@ -1,25 +1,12 @@
-import React, { useState, useEffect } from 'react'
-import {
-  Camera,
-  Play,
-  CheckCircle2,
-  Thermometer,
-  Waves,
-  Package,
-  AlertTriangle,
-  Clock
-} from 'lucide-react'
+import React from 'react'
+import { Camera } from 'lucide-react'
 import { CameraMonitor } from '../components/CameraMonitor'
 import { WaterClarityAnalyzer } from '../components/WaterClarityAnalyzer'
-import { api } from '../services/api'
 
 export function CameraPage({
   camStatus,
   cameraUpdate,
   cameraServoStatus,
-  telemetry,
-  thresholds,
-  onTriggerFeed,
   hopperStock,
   onRefillHopper,
   snapshotHistory,
@@ -28,64 +15,6 @@ export function CameraPage({
   onNavigate,
   triggerHaptic
 }) {
-  const [monitorCountdown, setMonitorCountdown] = useState(0)
-  const [obsToast, setObsToast] = useState('')
-
-  // Countdown 10 detik untuk tangkapan "Sesudah Pakan"
-  useEffect(() => {
-    if (monitorCountdown <= 0) return
-    const timer = setTimeout(() => {
-      if (monitorCountdown === 1) {
-        api.triggerCameraCapture('kolam').catch(() => {})
-        if (onCaptureSnapshot) {
-          const ts = Date.now()
-          onCaptureSnapshot({
-            area: 'kolam',
-            src: `/camera/pond_latest.jpg?t=${ts}`,
-            label: 'Sesudah Pakan (10 dtk)',
-            timestamp: ts
-          })
-        }
-        setObsToast('Foto sesudah pakan tersimpan di galeri tangkapan!')
-        setTimeout(() => setObsToast(''), 3500)
-      }
-      setMonitorCountdown((prev) => prev - 1)
-    }, 1000)
-    return () => clearTimeout(timer)
-  }, [monitorCountdown, onCaptureSnapshot])
-
-  const isWaterLow = !telemetry?.level_ok
-
-  const handleFeedAndMonitor = async () => {
-    if (isWaterLow || monitorCountdown > 0) return
-    if (triggerHaptic) triggerHaptic(50)
-
-    if (onTriggerFeed) {
-      const res = await onTriggerFeed({
-        source: 'Manual (Kamera)',
-        duration_ms: thresholds?.default_duration_ms || 750,
-        result: 'done',
-        reason: 'Pemberian pakan & observasi visual dari halaman Kamera'
-      })
-      if (res && res.success === false) {
-        alert(res.error || 'Pemberian pakan ditolak oleh server.')
-        return
-      }
-    }
-
-    const ts = Date.now()
-    if (onCaptureSnapshot) {
-      onCaptureSnapshot({
-        area: 'kolam',
-        src: `/camera/pond_latest.jpg?t=${ts}`,
-        label: 'Saat Pakan',
-        timestamp: ts
-      })
-    }
-
-    setMonitorCountdown(10)
-  }
-
   const handleNavigateToWaterChange = () => {
     if (onNavigate) {
       onNavigate('feeder')
@@ -96,18 +25,6 @@ export function CameraPage({
         }
       }, 120)
     }
-  }
-
-  const handleQuickObservation = (label) => {
-    if (triggerHaptic) triggerHaptic(30)
-    if (onAddCareNote) {
-      onAddCareNote({
-        category: 'Observasi',
-        note: `Kondisi visual akuarium: ${label}`
-      })
-    }
-    setObsToast(`Tercatat ke riwayat perawatan: "${label}"`)
-    setTimeout(() => setObsToast(''), 3000)
   }
 
   return (
@@ -149,98 +66,6 @@ export function CameraPage({
         triggerHaptic={triggerHaptic}
         cameraImageSrc={cameraUpdate?.url || '/camera/pond_latest.jpg'}
       />
-
-      {/* 4. Panel Aksi Cepat & Catatan Kondisi Air (Disortir ringkas agar tampilan kamera lebih luas) */}
-      <div className="card guide-card">
-        <div className="guide-card-header">
-          <Play size={18} className="text-cyan" />
-          <h3 className="guide-title">Pantau Respons Makan &amp; Kondisi Air</h3>
-        </div>
-
-        {/* Strip Mini Telemetri Akuarium Saat Ini */}
-        <div className="cam-mini-telemetry">
-          <div className="cam-mini-pill">
-            <Thermometer size={14} className="text-cyan" />
-            <span>Suhu: <strong>{telemetry?.temp > 0 ? `${telemetry.temp.toFixed(1)}°C` : '--.-°C'}</strong></span>
-          </div>
-          <div className="cam-mini-pill">
-            <Waves size={14} className={isWaterLow ? 'text-rose' : 'text-emerald'} />
-            <span>Air: <strong>{isWaterLow ? 'Rendah' : 'Normal'}</strong></span>
-          </div>
-          <div className="cam-mini-pill">
-            <Package size={14} className={telemetry?.feed_ok === false ? 'text-rose' : 'text-cyan'} />
-            <span>
-              Stok Pelet:{' '}
-              <strong className={telemetry?.feed_ok === false ? 'text-rose' : ''}>
-                {telemetry?.feed_ok === false
-                  ? 'Habis (IR >65mm)'
-                  : telemetry?.feed_ok === true
-                    ? 'Tersedia (IR <=65mm)'
-                    : `${hopperStock?.currentGrams ?? 0}g`}
-              </strong>
-            </span>
-          </div>
-        </div>
-
-        {/* Tombol Aksi Cepat: Beri Pakan & Ambil Foto Sesudah 10 Detik */}
-        <div className="cam-feed-watch-box">
-          {isWaterLow ? (
-            <button type="button" className="btn-feed-watch disabled" disabled>
-              <AlertTriangle size={16} />
-              <span>Pakan Ditunda (Level Air Rendah)</span>
-            </button>
-          ) : monitorCountdown > 0 ? (
-            <div className="cam-watch-progress">
-              <Clock size={16} className="text-cyan" />
-              <span>Mengamati reaksi ikan... menangkap foto sesudah pakan dalam <strong>{monitorCountdown} dtk</strong></span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="btn-feed-watch"
-              onClick={handleFeedAndMonitor}
-            >
-              <Play size={15} fill="currentColor" />
-              <span>Beri Pakan &amp; Tangkap Foto (10 dtk)</span>
-            </button>
-          )}
-        </div>
-
-        {/* Catat Kondisi Air Sekali Klik */}
-        <div className="cam-quick-obs">
-          <span className="cam-obs-label">Catat kondisi visual air hari ini:</span>
-          <div className="cam-obs-chips">
-            <button
-              type="button"
-              className="cam-obs-btn"
-              onClick={() => handleQuickObservation('Air Jernih & Ikan Aktif')}
-            >
-              Air Jernih
-            </button>
-            <button
-              type="button"
-              className="cam-obs-btn"
-              onClick={() => handleQuickObservation('Air Agak Keruh (Perlu WC)')}
-            >
-              Agak Keruh
-            </button>
-            <button
-              type="button"
-              className="cam-obs-btn"
-              onClick={() => handleQuickObservation('Ada Sisa Pelet Mengendap')}
-            >
-              Sisa Pelet
-            </button>
-          </div>
-        </div>
-
-        {obsToast && (
-          <div className="save-success-toast" role="status" aria-live="polite">
-            <CheckCircle2 size={15} />
-            <span>{obsToast}</span>
-          </div>
-        )}
-      </div>
     </div>
   )
 }

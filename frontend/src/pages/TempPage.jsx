@@ -3,7 +3,6 @@ import {
   TrendingUp,
   Thermometer,
   CheckCircle2,
-  Info,
   Droplets,
   Activity,
   Check,
@@ -22,18 +21,13 @@ export function TempPage({ telemetry, thresholds, tempHistory, onApplyThresholds
 
   let tempStatusClass = hasTemp ? 'success' : 'warning'
   let tempStatusLabel = hasTemp ? 'Suhu Optimal' : 'Menunggu Sensor'
-  let tempDescription = hasTemp
-    ? 'Metabolisme dan nafsu makan ikan hias berada pada kondisi ideal di dalam ruangan.'
-    : 'Menunggu pembacaan suhu terbaru dari sensor DS18B20 pada ESP8266.'
 
   if (isTempCold) {
     tempStatusClass = 'warning'
     tempStatusLabel = 'Suhu Terlalu Dingin'
-    tempDescription = 'Suhu air rendah (kemungkinan pengaruh AC kamar). Pencernaan ikan melambat, pertimbangkan menyalakan heater akuarium atau kurangi takaran pelet.'
   } else if (isTempHot) {
     tempStatusClass = 'danger'
     tempStatusLabel = 'Suhu Terlalu Panas'
-    tempDescription = 'Oksigen terlarut menurun saat air hangat. Nyalakan aerasi tambahan, buka tutup atas akuarium, dan tunda pemberian pakan berlebih.'
   }
 
   // Hitung statistik nyata (rata-rata, min & jam terjadinya, max & jam terjadinya) dari dataset 24 jam
@@ -176,81 +170,55 @@ export function TempPage({ telemetry, thresholds, tempHistory, onApplyThresholds
         </div>
       </div>
 
-      {/* 3. Main Split Layout: Tren Suhu Air (Kiri) + Profil Ikan & Dampak Suhu Air (Kanan) */}
+      {/* 3. Main Split Layout: Tren Suhu Air (Kiri) + Profil Ikan Hias Akuarium (Kanan) */}
       <div className="temp-analysis-grid">
         <div className="temp-chart-wrapper">
           <TempChart thresholds={thresholds} historyData={tempHistory} />
         </div>
 
-        <div className="temp-side-stack">
-          <div className="card guide-card">
-            <div className="guide-card-header">
-              <Droplets size={18} className="text-cyan" />
-              <div>
-                <h3 className="guide-title">Profil Ikan Hias Akuarium</h3>
-                <p className="card-subtitle">Klik &quot;Terapkan&quot; untuk menyetel batas suhu alarm</p>
-              </div>
-            </div>
-
-            <div className="fish-preset-list">
-              {AQUARIUM_FISH_PRESETS.map((preset) => {
-                const isActive = activePreset?.id === preset.id
-                return (
-                  <div key={preset.id} className={`fish-preset-row ${isActive ? 'active' : ''}`}>
-                    <div className="fish-preset-info">
-                      <div className="fish-preset-title">
-                        <strong>{preset.name}</strong>
-                        <span className="fish-preset-range font-mono">
-                          {preset.min}° - {preset.max}°C (Ideal {preset.ideal})
-                        </span>
-                      </div>
-                      <p className="fish-preset-note">{preset.note}</p>
-                    </div>
-
-                    <button
-                      type="button"
-                      className={`fish-preset-btn ${isActive ? 'active' : ''}`}
-                      onClick={() => handleApplyPreset(preset)}
-                      disabled={isActive}
-                      aria-label={`Terapkan batas suhu ${preset.name}`}
-                    >
-                      {isActive ? (
-                        <>
-                          <Check size={14} />
-                          <span>Aktif</span>
-                        </>
-                      ) : (
-                        <span>Terapkan</span>
-                      )}
-                    </button>
-                  </div>
-                )
-              })}
+        <div className="card guide-card temp-fish-card">
+          <div className="guide-card-header">
+            <Droplets size={18} className="text-cyan" />
+            <div>
+              <h3 className="guide-title">Profil Ikan Hias Akuarium</h3>
+              <p className="card-subtitle">Klik &quot;Terapkan&quot; untuk menyetel batas suhu alarm</p>
             </div>
           </div>
 
-          <div className="card guide-card">
-            <div className="guide-card-header">
-              <Info size={18} className="text-cyan" />
-              <h3 className="guide-title">Dampak Suhu Air</h3>
-            </div>
-            <p className="guide-desc" style={{ marginBottom: '12px' }}>
-              {tempDescription}
-            </p>
-            <ul className="guide-list">
-              <li>
-                <CheckCircle2 size={16} className="text-emerald guide-icon" />
-                <div>
-                  <strong>Suhu &lt; {thresholds.temp_min}°C (Terlalu Dingin):</strong> Sistem SiPIO memberi peringatan dini agar Anda memeriksa suhu AC atau heater akuarium, serta mencegah penumpukan pakan tidak tercerna.
+          <div className="fish-preset-list">
+            {AQUARIUM_FISH_PRESETS.map((preset) => {
+              const isActive = activePreset?.id === preset.id
+              return (
+                <div key={preset.id} className={`fish-preset-row ${isActive ? 'active' : ''}`}>
+                  <div className="fish-preset-info">
+                    <div className="fish-preset-title">
+                      <strong>{preset.name}</strong>
+                      <span className="fish-preset-range font-mono">
+                        {preset.min}° - {preset.max}°C (Ideal {preset.ideal})
+                      </span>
+                    </div>
+                    <p className="fish-preset-note">{preset.note}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`fish-preset-btn ${isActive ? 'active' : ''}`}
+                    onClick={() => handleApplyPreset(preset)}
+                    disabled={isActive}
+                    aria-label={`Terapkan batas suhu ${preset.name}`}
+                  >
+                    {isActive ? (
+                      <>
+                        <Check size={14} />
+                        <span>Aktif</span>
+                      </>
+                    ) : (
+                      <span>Terapkan</span>
+                    )}
+                  </button>
                 </div>
-              </li>
-              <li>
-                <CheckCircle2 size={16} className="text-emerald guide-icon" />
-                <div>
-                  <strong>Suhu &gt; {thresholds.temp_max}°C (Terlalu Panas):</strong> Kadar oksigen dalam air berkurang. Disarankan menambah aerasi atau membuka tutup atas akuarium dan menunda pakan tambahan.
-                </div>
-              </li>
-            </ul>
+              )
+            })}
           </div>
         </div>
       </div>

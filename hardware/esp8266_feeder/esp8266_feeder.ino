@@ -40,7 +40,7 @@
   #define SERVO_ANGLE_CLOSED 90
 #endif
 #ifndef SERVO_ANGLE_OPEN
-  #define SERVO_ANGLE_OPEN 65
+  #define SERVO_ANGLE_OPEN 0
 #endif
 #ifndef IR_DETECT_DISTANCE_MM
   #define IR_DETECT_DISTANCE_MM 65
